@@ -32,7 +32,6 @@ jobs:
 
       - name: Build Rust libs for 4 ABIs and verify 16KB alignment
         env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME || env.ANDROID_NDK_HOME }}
           RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
         run: |
           cd rust_core
@@ -66,8 +65,6 @@ jobs:
           python3 scripts/ub_gate.py --max-crap 10 --max-dup 0.80
 
       - name: Run Gradle Unit Tests and Lint
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME || env.ANDROID_NDK_HOME }}
         run: |
           ./gradlew :shared:allTests :androidApp:lintRelease :androidApp:bundleRelease
 
