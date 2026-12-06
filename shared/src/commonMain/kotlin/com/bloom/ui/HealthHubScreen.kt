@@ -3,12 +3,12 @@ package com.bloom.ui
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -120,20 +121,7 @@ fun HealthHubScreen(
             } else {
                 AnimatedContent(
                     targetState = selectedTab,
-                    transitionSpec = {
-                        val animSpec = tween<androidx.compose.ui.unit.IntOffset>(durationMillis = 220, easing = FastOutSlowInEasing)
-                        val fadeSpec = tween<Float>(durationMillis = 220, easing = FastOutSlowInEasing)
-
-                        if (targetState > initialState) {
-                            (slideInHorizontally(animationSpec = animSpec) { it } + fadeIn(animationSpec = fadeSpec))
-                                .togetherWith(slideOutHorizontally(animationSpec = animSpec) { -it / 3 } + fadeOut(animationSpec = fadeSpec))
-                        } else if (targetState < initialState) {
-                            (slideInHorizontally(animationSpec = animSpec) { -it } + fadeIn(animationSpec = fadeSpec))
-                                .togetherWith(slideOutHorizontally(animationSpec = animSpec) { it / 3 } + fadeOut(animationSpec = fadeSpec))
-                        } else {
-                            fadeIn(animationSpec = fadeSpec).togetherWith(fadeOut(animationSpec = fadeSpec))
-                        }
-                    },
+                    transitionSpec = { bloomStepTransition(initialState, targetState) },
                     label = "HealthHubTabSlideTransition",
                     modifier = Modifier.fillMaxSize()
                 ) { targetTab ->
@@ -441,10 +429,25 @@ fun BirthControlTab(
                                     Text(option.type, style = MaterialTheme.typography.bodyMedium, color = Color.Gray)
                                 }
                             }
-                            Icon(if (expandedCard == option.id) Icons.Default.KeyboardArrowDown else Icons.Default.ChevronRight, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(28.dp))
+                            val isExpanded = expandedCard == option.id
+                            val chevronRotation by animateFloatAsState(
+                                targetValue = if (isExpanded) 90f else 0f,
+                                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                label = "OptionChevron"
+                            )
+                            Icon(
+                                Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = Color.Gray,
+                                modifier = Modifier.size(28.dp).graphicsLayer { rotationZ = chevronRotation }
+                            )
                         }
                         
-                        AnimatedVisibility(visible = expandedCard == option.id) {
+                        AnimatedVisibility(
+                            visible = expandedCard == option.id,
+                            enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(220, easing = FastOutSlowInEasing)),
+                            exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(180, easing = FastOutSlowInEasing))
+                        ) {
                             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp).border(0.dp, Color.Transparent)) {
                                 HorizontalDivider(color = Color.LightGray.copy(alpha = 0.3f))
                                 Spacer(Modifier.height(16.dp))
@@ -482,20 +485,36 @@ fun BirthControlTab(
             }
         }
 
-        if (showQuiz) {
+        AnimatedVisibility(
+            visible = showQuiz,
+            enter = bloomOverlayEnter(),
+            exit = bloomOverlayExit()
+        ) {
             QuizOverlay(
-                onClose = { showQuiz = false }, 
-                onComplete = { 
+                onClose = { showQuiz = false },
+                onComplete = {
                     quizResult = it.name
-                    showQuiz = false 
-                }, 
-                primaryColor = primaryColor
+                    showQuiz = false
+                },
+                primaryColor = primaryColor,
+                modifier = Modifier.animateEnterExit(
+                    enter = bloomOverlayEnter(),
+                    exit = bloomOverlayExit()
+                )
             )
         }
 
-        if (showMethodSelector) {
+        AnimatedVisibility(
+            visible = showMethodSelector,
+            enter = bloomOverlayEnter(),
+            exit = bloomOverlayExit()
+        ) {
             Dialog(onDismissRequest = { showMethodSelector = false }) {
                 Card(
+                    modifier = Modifier.animateEnterExit(
+                        enter = bloomOverlayEnter(),
+                        exit = bloomOverlayExit()
+                    ),
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.White)
                 ) {
@@ -505,7 +524,7 @@ fun BirthControlTab(
                         Column(modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
                             bcOptions.forEach { option ->
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().clickable { 
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { 
                                         onMethodSelected(option.name)
                                         showMethodSelector = false
                                     }.padding(vertical = 12.dp),
@@ -516,7 +535,7 @@ fun BirthControlTab(
                                 HorizontalDivider(color = Color.LightGray.copy(alpha = 0.3f))
                             }
                             Row(
-                                modifier = Modifier.fillMaxWidth().clickable { 
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { 
                                     onMethodSelected("None")
                                     showMethodSelector = false
                                 }.padding(vertical = 12.dp),
@@ -526,7 +545,10 @@ fun BirthControlTab(
                             }
                         }
                         Spacer(Modifier.height(16.dp))
-                        TextButton(onClick = { showMethodSelector = false }, modifier = Modifier.align(Alignment.End)) {
+                        TextButton(
+                            onClick = { showMethodSelector = false },
+                            modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)
+                        ) {
                             Text("Cancel", color = primaryColor)
                         }
                     }
@@ -549,7 +571,12 @@ fun InfoChip(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String
 }
 
 @Composable
-fun QuizOverlay(onClose: () -> Unit, onComplete: (BCOption) -> Unit, primaryColor: Color) {
+fun QuizOverlay(
+    onClose: () -> Unit,
+    onComplete: (BCOption) -> Unit,
+    primaryColor: Color,
+    modifier: Modifier = Modifier
+) {
     var step by remember { mutableStateOf(0) }
     val totalSteps = 10
     
@@ -615,9 +642,18 @@ fun QuizOverlay(onClose: () -> Unit, onComplete: (BCOption) -> Unit, primaryColo
         } else emptyList()
     }
     
+    val animatedProgress by animateFloatAsState(
+        targetValue = (step + 1).coerceAtMost(totalSteps) / totalSteps.toFloat(),
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "QuizProgress"
+    )
+
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.White), contentAlignment = Alignment.Center) {
-            IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).padding(16.dp).background(Color.LightGray.copy(alpha=0.2f), CircleShape)) {
+        Box(modifier = modifier.fillMaxSize().background(Color.White), contentAlignment = Alignment.Center) {
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.align(Alignment.TopEnd).padding(16.dp).size(48.dp).background(Color.LightGray.copy(alpha = 0.2f), CircleShape)
+            ) {
                 Icon(Icons.Default.Close, contentDescription = "Close")
             }
             
@@ -625,92 +661,102 @@ fun QuizOverlay(onClose: () -> Unit, onComplete: (BCOption) -> Unit, primaryColo
                 modifier = Modifier.fillMaxWidth().padding(32.dp).verticalScroll(rememberScrollState()), 
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (step < totalSteps) {
+                AnimatedVisibility(visible = step < totalSteps) {
                     LinearProgressIndicator(
-                        progress = { (step + 1) / totalSteps.toFloat() },
+                        progress = { animatedProgress },
                         modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp).clip(CircleShape).height(8.dp),
                         color = primaryColor,
                         trackColor = primaryColor.copy(alpha = 0.1f)
                     )
-                    
-                    val isClinicalStep = step >= 3 && step != 4
-                    if (isClinicalStep) {
-                        PrivacyNote()
-                        Spacer(Modifier.height(16.dp))
-                    }
-                    when (step) {
-                        0 -> QuizStep("1. Maintenance", "How often do you want to think about your birth control?", listOf("Every day (Pills)", "Every week/month", "Every few months", "Set it and forget it (Years)", "Only when I have sex"), { maintenance = it; step++ })
-                        1 -> QuizStep("2. Hormones", "How do you feel about using hormones?", listOf("I'm fine with them", "I prefer low-dose/localized", "I want zero hormones (Copper IUD, Barriers)"), { hormones = when(it) { "I prefer low-dose/localized" -> "Low"; "I want zero hormones (Copper IUD, Barriers)" -> "Zero"; else -> "Fine" }; step++ })
-                        2 -> QuizStep("3. Period Impact", "What is your ideal scenario for your period?", listOf("Lighter or stop entirely", "Regular and predictable", "Natural, unaltered cycle", "I don't mind cramping/heaviness"), { periodGoal = when(it) { "Lighter or stop entirely" -> "Lighter"; "Regular and predictable" -> "Re dgular"; "Natural, unaltered cycle" -> "Natural"; else -> "Neutral" }; step++ })
-                        3 -> QuizStep("4. Safety Check", "Do any of these apply: Migraines with aura, history of blood clots, or smoker over 35?", listOf("Yes", "No"), { estrogenContra = (it == "Yes"); step++ })
-                        4 -> QuizStep("5. Protection", "Is protecting against STIs a priority right now?", listOf("Yes", "No"), { stiPriority = (it == "Yes"); step++ })
-                        5 -> QuizStep("6. Weight", "Do you weigh over 198 lbs (90 kg)?", listOf("Yes", "No", "Prefer not to say"), { overWeightThreshold = (it == "Yes"); step++ })
-                        6 -> QuizStep("7. Postpartum", "Have you given birth in the last 6 weeks, or are you exclusively breastfeeding?", listOf("Yes", "No"), { postpartumStatus = (it == "Yes"); step++ })
-                        7 -> QuizStep("8. Symptoms", "Are you looking to manage symptoms of PCOS, Endometriosis, or severe cramps?", listOf("Yes", "No"), { managingConditions = (it == "Yes"); step++ })
-                        8 -> QuizStep("9. Skin & Acne", "Is clearing up acne a primary goal for your birth control?", listOf("Yes", "No"), { acneGoal = (it == "Yes"); step++ })
-                        9 -> QuizStep("10. Blood Pressure", "Do you have a history of high blood pressure (hypertension)?", listOf("Yes", "No"), { highBP = (it == "Yes"); step++ })
-                    }
-                } else {
-                    // Results Screen
-                    Box(modifier = Modifier.size(64.dp).clip(CircleShape).background(primaryColor.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.MedicalServices, contentDescription = null, tint = primaryColor, modifier = Modifier.size(32.dp))
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    Text("Your Clinical Triage Results", style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold))
-                    Spacer(Modifier.height(8.dp))
-                    Text("Based on your physiological profile and preferences.", style = MaterialTheme.typography.bodyMedium, color = Color.Gray, textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(24.dp))
-                    
-                    // Medical Disclaimer
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = primaryColor.copy(alpha = 0.15f)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)
-                    ) {
-                        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Info, contentDescription = null, tint = primaryColor, modifier = Modifier.size(24.dp))
-                            Spacer(Modifier.width(12.dp))
-                            Text("Educational Reference Only: Bloom provides compatibility insights based on algorithmic inputs. Bloom is a cycle tracking and educational tool, NOT a contraceptive device. We do not provide medical advice. Always consult a qualified healthcare professional.", style = MaterialTheme.typography.labelSmall, color = primaryColor, lineHeight = 14.sp)
-                        }
-                    }
+                }
 
-                    if (estrogenContra == true || postpartumStatus == true || highBP == true) {
-                        Box(modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp).clip(RoundedCornerShape(8.dp)).background(LocalAppColors.current.secondary.copy(alpha = 0.15f)).padding(12.dp)) {
-                            Text("⚠️ Some methods were filtered out due to safety contraindications (Estrogen risk).", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.textPrimary)
-                        }
-                    }
+                AnimatedContent(
+                    targetState = step,
+                    transitionSpec = { bloomStepTransition(initialState, targetState) },
+                    label = "QuizStepTransition"
+                ) { targetStep ->
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (targetStep < totalSteps) {
+                            val isClinicalStep = targetStep >= 3 && targetStep != 4
+                            if (isClinicalStep) {
+                                PrivacyNote()
+                                Spacer(Modifier.height(16.dp))
+                            }
+                            when (targetStep) {
+                                0 -> QuizStep("1. Maintenance", "How often do you want to think about your birth control?", listOf("Every day (Pills)", "Every week/month", "Every few months", "Set it and forget it (Years)", "Only when I have sex"), { maintenance = it; step++ })
+                                1 -> QuizStep("2. Hormones", "How do you feel about using hormones?", listOf("I'm fine with them", "I prefer low-dose/localized", "I want zero hormones (Copper IUD, Barriers)"), { hormones = when(it) { "I prefer low-dose/localized" -> "Low"; "I want zero hormones (Copper IUD, Barriers)" -> "Zero"; else -> "Fine" }; step++ })
+                                2 -> QuizStep("3. Period Impact", "What is your ideal scenario for your period?", listOf("Lighter or stop entirely", "Regular and predictable", "Natural, unaltered cycle", "I don't mind cramping/heaviness"), { periodGoal = when(it) { "Lighter or stop entirely" -> "Lighter"; "Regular and predictable" -> "Regular"; "Natural, unaltered cycle" -> "Natural"; else -> "Neutral" }; step++ })
+                                3 -> QuizStep("4. Safety Check", "Do any of these apply: Migraines with aura, history of blood clots, or smoker over 35?", listOf("Yes", "No"), { estrogenContra = (it == "Yes"); step++ })
+                                4 -> QuizStep("5. Protection", "Is protecting against STIs a priority right now?", listOf("Yes", "No"), { stiPriority = (it == "Yes"); step++ })
+                                5 -> QuizStep("6. Weight", "Do you weigh over 198 lbs (90 kg)?", listOf("Yes", "No", "Prefer not to say"), { overWeightThreshold = (it == "Yes"); step++ })
+                                6 -> QuizStep("7. Postpartum", "Have you given birth in the last 6 weeks, or are you exclusively breastfeeding?", listOf("Yes", "No"), { postpartumStatus = (it == "Yes"); step++ })
+                                7 -> QuizStep("8. Symptoms", "Are you looking to manage symptoms of PCOS, Endometriosis, or severe cramps?", listOf("Yes", "No"), { managingConditions = (it == "Yes"); step++ })
+                                8 -> QuizStep("9. Skin & Acne", "Is clearing up acne a primary goal for your birth control?", listOf("Yes", "No"), { acneGoal = (it == "Yes"); step++ })
+                                9 -> QuizStep("10. Blood Pressure", "Do you have a history of high blood pressure (hypertension)?", listOf("Yes", "No"), { highBP = (it == "Yes"); step++ })
+                            }
+                        } else {
+                            // Results Screen
+                            Box(modifier = Modifier.size(64.dp).clip(CircleShape).background(primaryColor.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.MedicalServices, contentDescription = null, tint = primaryColor, modifier = Modifier.size(32.dp))
+                            }
+                            Spacer(Modifier.height(16.dp))
+                            Text("Your Clinical Triage Results", style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold))
+                            Spacer(Modifier.height(8.dp))
+                            Text("Based on your physiological profile and preferences.", style = MaterialTheme.typography.bodyMedium, color = Color.Gray, textAlign = TextAlign.Center)
+                            Spacer(Modifier.height(24.dp))
+                            
+                            // Medical Disclaimer
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = primaryColor.copy(alpha = 0.15f)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)
+                            ) {
+                                Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Outlined.Info, contentDescription = null, tint = primaryColor, modifier = Modifier.size(24.dp))
+                                    Spacer(Modifier.width(12.dp))
+                                    Text("Educational Reference Only: Bloom provides compatibility insights based on algorithmic inputs. Bloom is a cycle tracking and educational tool, NOT a contraceptive device. We do not provide medical advice. Always consult a qualified healthcare professional.", style = MaterialTheme.typography.labelSmall, color = primaryColor, lineHeight = 14.sp)
+                                }
+                            }
 
-                    recommendations.forEach { result ->
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = Color.White), 
-                            border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.2f)), 
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                    Text(result.name, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-                                    if (overWeightThreshold == true && result.id == "patch") {
-                                        Icon(Icons.Default.Warning, contentDescription = "Efficacy Warning", tint = Color(0xFFB07D3E), modifier = Modifier.size(18.dp))
+                            if (estrogenContra == true || postpartumStatus == true || highBP == true) {
+                                Box(modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp).clip(RoundedCornerShape(8.dp)).background(LocalAppColors.current.secondary.copy(alpha = 0.15f)).padding(12.dp)) {
+                                    Text("⚠️ Some methods were filtered out due to safety contraindications (Estrogen risk).", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.textPrimary)
+                                }
+                            }
+
+                            recommendations.forEach { result ->
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = Color.White), 
+                                    border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.2f)), 
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                            Text(result.name, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                                            if (overWeightThreshold == true && result.id == "patch") {
+                                                Icon(Icons.Default.Warning, contentDescription = "Efficacy Warning", tint = Color(0xFFB07D3E), modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                        Text("${result.effectiveness} effective • ${result.frequency}", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                                        if (overWeightThreshold == true && result.id == "patch") {
+                                            Text("May have reduced efficacy at your current weight.", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB07D3E), modifier = Modifier.padding(top = 4.dp))
+                                        }
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(result.mechanism, style = MaterialTheme.typography.bodySmall)
                                     }
                                 }
-                                Text("${result.effectiveness} effective • ${result.frequency}", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
-                                if (overWeightThreshold == true && result.id == "patch") {
-                                    Text("May have reduced efficacy at your current weight.", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB07D3E), modifier = Modifier.padding(top = 4.dp))
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                Text(result.mechanism, style = MaterialTheme.typography.bodySmall)
+                            }
+                            
+                            Spacer(Modifier.height(32.dp))
+                            Button(
+                                onClick = { onComplete(recommendations.first()) }, 
+                                modifier = Modifier.fillMaxWidth().height(56.dp), 
+                                colors = ButtonDefaults.buttonColors(containerColor = primaryColor),
+                                shape = CircleShape
+                            ) {
+                                Text("Done", style = MaterialTheme.typography.titleMedium)
                             }
                         }
-                    }
-                    
-                    Spacer(Modifier.height(32.dp))
-                    Button(
-                        onClick = { onComplete(recommendations.first()) }, 
-                        modifier = Modifier.fillMaxWidth().height(56.dp), 
-                        colors = ButtonDefaults.buttonColors(containerColor = primaryColor),
-                        shape = CircleShape
-                    ) {
-                        Text("Done", style = MaterialTheme.typography.titleMedium)
                     }
                 }
             }
@@ -845,6 +891,7 @@ fun ReminderSection(
             Spacer(Modifier.height(16.dp))
             Button(
                 onClick = { showSetup = true },
+                modifier = Modifier.heightIn(min = 48.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = primaryColor),
                 shape = RoundedCornerShape(12.dp)
             ) {
@@ -853,7 +900,11 @@ fun ReminderSection(
         }
     }
     
-    if (showSetup) {
+    AnimatedVisibility(
+        visible = showSetup,
+        enter = bloomOverlayEnter(),
+        exit = bloomOverlayExit()
+    ) {
         var showTimePicker by remember { mutableStateOf(false) }
         var selectedTimeStr by remember(currentMethod) {
             mutableStateOf(queries.getBirthControl().executeAsOneOrNull()?.reminderTime ?: "09:00")
@@ -925,6 +976,10 @@ fun ReminderSection(
 
         AlertDialog(
             onDismissRequest = { showSetup = false },
+            modifier = Modifier.animateEnterExit(
+                enter = bloomOverlayEnter(),
+                exit = bloomOverlayExit()
+            ),
             containerColor = LocalAppColors.current.surface,
             title = { Text("Setup Reminder") },
             text = {
@@ -932,7 +987,7 @@ fun ReminderSection(
                     Text("Reminder scheduled! (Local Push Notification will be sent.)")
                     Spacer(Modifier.height(16.dp))
                     Row(
-                        modifier = Modifier.fillMaxWidth().clickable { showDatePicker = true }.padding(vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { showDatePicker = true }.padding(vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -942,7 +997,7 @@ fun ReminderSection(
                     HorizontalDivider(color = Color.LightGray.copy(alpha = 0.3f))
                     if (showTimeRow) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().clickable { showTimePicker = true }.padding(vertical = 12.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { showTimePicker = true }.padding(vertical = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1064,10 +1119,17 @@ fun PregnancyTestTab(
     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         if (!isPartner) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Button(onClick = { showLogDialog = true }, colors = ButtonDefaults.buttonColors(containerColor = primaryColor)) {
+                Button(
+                    onClick = { showLogDialog = true },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = primaryColor)
+                ) {
                     Text("Log Test")
                 }
-                OutlinedButton(onClick = { showReminderDialog = true }) {
+                OutlinedButton(
+                    onClick = { showReminderDialog = true },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Monthly Reminder", color = primaryColor)
                 }
             }
@@ -1148,7 +1210,11 @@ fun PregnancyTestTab(
         }
     }
     
-    if (showLogDialog) {
+    AnimatedVisibility(
+        visible = showLogDialog,
+        enter = bloomOverlayEnter(),
+        exit = bloomOverlayExit()
+    ) {
         var selectedResult by remember { mutableStateOf("Negative") }
         var showDatePicker by remember { mutableStateOf(false) }
         var selectedDate by remember { mutableStateOf(Clock.System.todayIn(TimeZone.currentSystemDefault())) }
@@ -1186,12 +1252,16 @@ fun PregnancyTestTab(
 
         AlertDialog(
             onDismissRequest = { showLogDialog = false },
+            modifier = Modifier.animateEnterExit(
+                enter = bloomOverlayEnter(),
+                exit = bloomOverlayExit()
+            ),
             containerColor = LocalAppColors.current.surface,
             title = { Text("Log Pregnancy Test") },
             text = {
                 Column {
                     Row(
-                        modifier = Modifier.fillMaxWidth().clickable { showDatePicker = true }.padding(vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { showDatePicker = true }.padding(vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1203,7 +1273,7 @@ fun PregnancyTestTab(
                     Text("What was the result?")
                     Spacer(Modifier.height(8.dp))
                     listOf("Negative", "Positive", "Invalid/Wrong").forEach { res ->
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { selectedResult = res }.padding(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { selectedResult = res }.padding(4.dp)) {
                             RadioButton(
                                 selected = selectedResult == res, 
                                 onClick = { selectedResult = res },
@@ -1228,7 +1298,11 @@ fun PregnancyTestTab(
         )
     }
     
-    if (showReminderDialog) {
+    AnimatedVisibility(
+        visible = showReminderDialog,
+        enter = bloomOverlayEnter(),
+        exit = bloomOverlayExit()
+    ) {
         var showTimePicker by remember { mutableStateOf(false) }
         var selectedTimeStr by remember { mutableStateOf("10:00") }
         var showDatePicker by remember { mutableStateOf(false) }
@@ -1295,6 +1369,10 @@ fun PregnancyTestTab(
 
         AlertDialog(
             onDismissRequest = { showReminderDialog = false },
+            modifier = Modifier.animateEnterExit(
+                enter = bloomOverlayEnter(),
+                exit = bloomOverlayExit()
+            ),
             containerColor = LocalAppColors.current.surface,
             title = { Text("Monthly Reminder") },
             text = {
@@ -1302,7 +1380,7 @@ fun PregnancyTestTab(
                     Text("Set a discreet monthly reminder to check?")
                     Spacer(Modifier.height(16.dp))
                     Row(
-                        modifier = Modifier.fillMaxWidth().clickable { showDatePicker = true }.padding(vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { showDatePicker = true }.padding(vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1311,7 +1389,7 @@ fun PregnancyTestTab(
                     }
                     HorizontalDivider(color = Color.LightGray.copy(alpha = 0.3f))
                     Row(
-                        modifier = Modifier.fillMaxWidth().clickable { showTimePicker = true }.padding(vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { showTimePicker = true }.padding(vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {

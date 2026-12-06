@@ -53,17 +53,23 @@ actual class RustBridge {
     private external fun encrypt_for_sync(payloadJson: String, sharedKeyBase64: String): String
     private external fun decrypt_from_sync(encryptedBase64: String, sharedKeyBase64: String): String
 
+    private fun safeCalculateNextCycleNative(historyJson: String): String {
+        val defaultJson = """{"expectedPeriodDays":[],"fertileWindow":[],"currentDayOfCycle":1}"""
+        if (!isLoaded) return defaultJson
+        return runCatching { calculateNextCycleNative(historyJson) }.getOrDefault(defaultJson)
+    }
+
     actual fun getCyclePredictions(history: List<com.bloom.db.CycleEntry>): com.bloom.tracker.CyclePredictionResult {
-        if (!isLoaded) return com.bloom.tracker.CyclePredictionResult(emptySet(), emptySet(), 1)
+        if (!isLoaded) return com.bloom.tracker.CyclePredictionResult()
         @kotlinx.serialization.Serializable
         data class SyncEntry(val date: String, val intensity: Int, val notes: String?)
         val syncHistory = history.map { SyncEntry(it.date, it.intensity ?: 0, it.notes) }
         val jsonPayload = com.bloom.utils.AppJson.encodeToString(kotlinx.serialization.builtins.ListSerializer(SyncEntry.serializer()), syncHistory)
-        val resultJson = runCatching { calculateNextCycleNative(jsonPayload) }.getOrDefault("{}")
+        val resultJson = safeCalculateNextCycleNative(jsonPayload)
         return try {
             com.bloom.utils.AppJson.decodeFromString(com.bloom.tracker.CyclePredictionResult.serializer(), resultJson)
         } catch (e: Exception) {
-            com.bloom.tracker.CyclePredictionResult(emptySet(), emptySet(), 1)
+            com.bloom.tracker.CyclePredictionResult()
         }
     }
 

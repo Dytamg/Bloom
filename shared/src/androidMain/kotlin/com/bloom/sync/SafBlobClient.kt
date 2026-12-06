@@ -75,7 +75,7 @@ class SafBlobClient(
     private val context: Context,
     private val maxBlobBytes: Int = MAX_SAF_BLOB_BYTES,
     private val uriProvider: () -> String?
-) : DriveBlobClient {
+) : SyncBlobClient {
 
     constructor(context: Context, uriProvider: () -> String?) : this(context, MAX_SAF_BLOB_BYTES, uriProvider)
 

@@ -54,7 +54,7 @@
     *** INSTANCE;
 }
 
-# Explicit application serializable domain models (BirthControlInfo, SyncEntry, SyncModels, GoogleDriveManager models, Tracker models)
+# Explicit application serializable domain models (BirthControlInfo, SyncEntry, SyncModels, Tracker models)
 -keep class com.bloom.ui.BirthControlInfo { *; }
 -keep class com.bloom.ui.BirthControlInfo$** { *; }
 -keep class com.bloom.sync.** { *; }
@@ -69,12 +69,8 @@
 -keep class com.bloom.db.** { *; }
 
 # ==============================================================================
-# Ktor Client ServiceLoader & Coroutines
+# Coroutines
 # ==============================================================================
--keep class io.ktor.client.engine.HttpClientEngineContainer
--keep class * implements io.ktor.client.engine.HttpClientEngineContainer {
-    public <init>();
-}
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
 -dontwarn kotlinx.coroutines.debug.**

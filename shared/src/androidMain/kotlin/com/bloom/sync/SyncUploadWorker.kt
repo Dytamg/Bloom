@@ -6,20 +6,28 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.bloom.storage.SecureStorageManager
 
+internal fun evaluateUploadPreconditions(
+    role: SyncRole,
+    targetSyncId: String?,
+    safFileUri: String?,
+    hasSyncKey: Boolean,
+    hasPendingUpload: Boolean
+): Boolean {
+    if (!hasPendingUpload) return false
+    val isOwner = when (role) {
+        SyncRole.OWNER -> true
+        SyncRole.PARTNER -> false
+        SyncRole.NONE -> targetSyncId.isNullOrEmpty() && !safFileUri.isNullOrBlank()
+    }
+    return isOwner && !safFileUri.isNullOrBlank() && hasSyncKey
+}
+
 class SyncUploadWorker(
     appContext: Context,
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
     private val coordinator = SyncWorkerCoordinator(applicationContext, TAG)
-
-    private fun checkUploadOwnerRole(storage: SecureStorageManager): Boolean {
-        return when (storage.getSyncRole()) {
-            SyncRole.OWNER -> true
-            SyncRole.PARTNER -> false
-            SyncRole.NONE -> storage.getUserId() != null && storage.getTargetSyncId().isNullOrEmpty()
-        }
-    }
 
     private fun checkUploadSyncKey(storage: SecureStorageManager): Boolean {
         val syncKey = storage.getSyncSecretKey()
@@ -28,20 +36,14 @@ class SyncUploadWorker(
         return hasKey
     }
 
-    private fun checkUploadTarget(storage: SecureStorageManager): Boolean {
-        return if (storage.getSyncProviderMode() == SyncProviderMode.SAF_FILE) {
-            !storage.getSafFileUri().isNullOrBlank()
-        } else {
-            !storage.getPartnerEmail()?.trim().isNullOrBlank()
-        }
-    }
-
     private fun hasUploadPreconditions(storage: SecureStorageManager): Boolean {
-        if (!storage.hasPendingSyncUpload()) return false
-        val isOwner = checkUploadOwnerRole(storage)
-        val hasKey = checkUploadSyncKey(storage)
-        val hasTarget = checkUploadTarget(storage)
-        return isOwner && hasTarget && hasKey
+        return evaluateUploadPreconditions(
+            role = storage.getSyncRole(),
+            targetSyncId = storage.getTargetSyncId(),
+            safFileUri = storage.getSafFileUri(),
+            hasSyncKey = checkUploadSyncKey(storage),
+            hasPendingUpload = storage.hasPendingSyncUpload()
+        )
     }
 
     private fun mapUploadOutcome(outcome: SyncManager.UploadOutcome, storage: SecureStorageManager): Result {

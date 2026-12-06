@@ -1,0 +1,681 @@
+@file:OptIn(kotlin.time.ExperimentalTime::class)
+
+package com.bloom.sync
+
+import app.cash.sqldelight.ColumnAdapter
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.bloom.auth.SessionManager
+import com.bloom.auth.SessionState
+import com.bloom.auth.SessionStore
+import com.bloom.db.BloomDatabase
+import com.bloom.db.CycleEntry
+import com.bloom.ffi.RustBridge
+import com.bloom.tracker.CycleTracker
+import com.bloom.tracker.resolveDashboardCyclePhase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.minus
+import kotlinx.datetime.plus
+import kotlinx.datetime.toLocalDateTime
+import java.io.IOException
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.test.fail
+import kotlin.time.Clock
+
+class OwnerPartnerParityAndSafFlowTest {
+
+    private class TestDeviceStore(
+        private var userId: String? = null,
+        private var targetSyncId: String? = null,
+        private var secretKey: ByteArray? = null,
+        private var syncRole: SyncRole = SyncRole.NONE,
+        private var safUri: String? = null,
+        private var providerMode: SyncProviderMode = SyncProviderMode.SAF_FILE
+    ) : SyncKeyValueStore {
+        private var pinHash: ByteArray? = null
+        private var masterKey: ByteArray? = null
+        private var derivationSalt: ByteArray? = null
+        private var authFlowActive: Boolean = false
+        private var partnerEmail: String? = null
+        private var primarySyncFileId: String? = null
+        private var lastSyncTimestamp: Long = 0L
+        private var lastSuccessfulWallclock: Long = 0L
+        private var partnerPermsJson: String = ""
+        private var pendingUpload: Boolean = false
+        private var grantedPartnerEmail: String? = null
+        private var partnerPermissionId: String? = null
+        private var lastUploadedHash: String? = null
+        private var lastImportedVersion: Long = 0L
+
+        fun asSessionStore(): SessionStore = object : SessionStore {
+            override fun getUserId(): String? = userId
+            override fun saveUserId(id: String?) { userId = id }
+            override fun getTargetSyncId(): String? = targetSyncId
+            override fun saveTargetSyncId(id: String?) { targetSyncId = id }
+            override fun getPinHash(): ByteArray? = pinHash?.copyOf()
+            override fun savePinHash(hash: ByteArray?) { pinHash = hash?.copyOf() }
+            override fun getMasterKey(): ByteArray? = masterKey?.copyOf()
+            override fun saveMasterKey(key: ByteArray?) { masterKey = key?.copyOf() }
+            override fun isAuthFlowActive(): Boolean = authFlowActive
+            override fun setAuthFlowActive(active: Boolean) { authFlowActive = active }
+            override fun clearAll() {
+                userId = null
+                targetSyncId = null
+                secretKey = null
+                safUri = null
+                syncRole = SyncRole.NONE
+            }
+            override fun saveDerivationSalt(salt: ByteArray) { derivationSalt = salt.copyOf() }
+            override fun saveSyncSecretKey(key: ByteArray) { secretKey = key.copyOf() }
+            override fun saveSafFileUri(uri: String?) { safUri = uri }
+            override fun saveSyncProviderMode(mode: SyncProviderMode) { providerMode = mode }
+            override fun saveSyncRole(role: SyncRole) { syncRole = role }
+        }
+
+        override fun hasPendingSyncUpload(): Boolean = pendingUpload
+        override fun setPendingSyncUpload(pending: Boolean) { pendingUpload = pending }
+        override fun getUserId(): String? = userId
+        override fun getTargetSyncId(): String? = targetSyncId
+        override fun saveTargetSyncId(id: String) { targetSyncId = id }
+        override fun getPartnerEmail(): String? = partnerEmail
+        override fun getSyncSecretKey(): ByteArray? = secretKey?.copyOf()
+        override fun saveSyncSecretKey(key: ByteArray) { secretKey = key.copyOf() }
+        override fun getPrimarySyncFileId(): String? = primarySyncFileId
+        override fun savePrimarySyncFileId(fileId: String?) { primarySyncFileId = fileId }
+        override fun getLastSyncTimestamp(): Long = lastSyncTimestamp
+        override fun saveLastSyncTimestamp(timestampMs: Long) { lastSyncTimestamp = timestampMs }
+        override fun saveLastSuccessfulSyncWallclock(timestampMs: Long) { lastSuccessfulWallclock = timestampMs }
+        override fun getLastSuccessfulSyncWallclock(): Long = lastSuccessfulWallclock
+        override fun savePartnerPermissionsJson(json: String) { partnerPermsJson = json }
+        override fun getSyncProviderMode(): SyncProviderMode = providerMode
+        override fun saveSyncProviderMode(mode: SyncProviderMode) { providerMode = mode }
+        override fun getSyncRole(): SyncRole = syncRole
+        override fun saveSyncRole(role: SyncRole) { syncRole = role }
+        override fun getSafFileUri(): String? = safUri
+        override fun saveSafFileUri(uri: String?) { safUri = uri }
+        override fun getGrantedPartnerEmail(): String? = grantedPartnerEmail
+        override fun saveGrantedPartnerEmail(email: String?) { grantedPartnerEmail = email }
+        override fun getPartnerPermissionId(): String? = partnerPermissionId
+        override fun savePartnerPermissionId(permissionId: String?) { partnerPermissionId = permissionId }
+        override fun getLastUploadedContentHash(): String? = lastUploadedHash
+        override fun saveLastUploadedContentHash(hash: String?) { lastUploadedHash = hash }
+        override fun getLastImportedVersion(): Long = lastImportedVersion
+        override fun saveLastImportedVersion(version: Long) { lastImportedVersion = version }
+    }
+
+    private class InMemorySafDriveStore : SyncBlobClient {
+        var currentBlob: String? = null
+        var pushCount: Int = 0
+        var pullCount: Int = 0
+        var failWriteWithIo: Boolean = false
+        var failReadWithIo: Boolean = false
+        val historyBlobs = mutableListOf<String>()
+
+        override suspend fun pushSyncBlob(
+            encryptedData: ByteArray,
+            preferredFileId: String?,
+            partnerEmail: String?,
+            onPreferredFileNotFound: (() -> Unit)?
+        ): String? {
+            if (failWriteWithIo) throw IOException("SAF storage offline")
+            pushCount++
+            val encoded = encryptedData.decodeToString()
+            currentBlob = encoded
+            historyBlobs.add(encoded)
+            return SAF_SYNC_TARGET_ID
+        }
+
+        override suspend fun pullSyncBlob(): String? {
+            if (failReadWithIo) throw IOException("SAF read offline")
+            pullCount++
+            return currentBlob
+        }
+
+        override suspend fun downloadPublicSyncBlob(fileId: String): String? = pullSyncBlob()
+
+        override suspend fun deleteSyncBlob(): Boolean {
+            currentBlob = "REVOKED"
+            return true
+        }
+    }
+
+    private fun createInMemoryTestDatabase(): BloomDatabase {
+        Class.forName("org.sqlite.JDBC")
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        BloomDatabase.Schema.create(driver)
+        val intAdapter = object : ColumnAdapter<Int, Long> {
+            override fun decode(databaseValue: Long) = databaseValue.toInt()
+            override fun encode(value: Int) = value.toLong()
+        }
+        return BloomDatabase(
+            driver = driver,
+            CycleEntryAdapter = CycleEntry.Adapter(
+                intensityAdapter = intAdapter,
+                painLevelAdapter = intAdapter
+            )
+        )
+    }
+
+    private suspend fun awaitCondition(timeoutMs: Long = 5_000L, condition: () -> Boolean) {
+        val start = Clock.System.now().toEpochMilliseconds()
+        while (!condition()) {
+            if (Clock.System.now().toEpochMilliseconds() - start > timeoutMs) {
+                fail("Condition not met within $timeoutMs ms")
+            }
+            delay(15)
+        }
+    }
+
+    private fun createOwnerSession(
+        bridge: RustBridge,
+        store: TestDeviceStore,
+        safUri: String
+    ): Pair<SessionManager, ByteArray> {
+        val session = SessionManager(bridge, store.asSessionStore())
+        val key = bridge.generateRandomKey()
+        val salt = bridge.generateRandomKey()
+        val pinHash = bridge.generatePinHash("123456".encodeToByteArray())
+        val masterKey = bridge.generateRandomKey()
+        session.completeOnboarding(
+            userId = "owner-saf",
+            pinHash = pinHash,
+            masterKey = masterKey,
+            salt = salt,
+            secretKey = key.copyOf(),
+            safUri = safUri
+        )
+        assertTrue(session.state.value is SessionState.Unlocked)
+        return session to key
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private fun decodePairingCode(
+        bridge: RustBridge,
+        codeBytes: ByteArray,
+        currentNowMs: Long,
+        expirationMs: Long = 86_400_000L
+    ): Triple<ByteArray, Long, String>? {
+        val raw = codeBytes.decodeToString().trim()
+        val colonIdx = raw.indexOf(':')
+        if (colonIdx <= 0) return null
+        val ephemeralKey = raw.substring(0, colonIdx)
+        val ciphertext = raw.substring(colonIdx + 1)
+        val decrypted = bridge.decryptFromSync(ciphertext, ephemeralKey)
+        if (decrypted.isEmpty()) return null
+        val parts = decrypted.split("|")
+        if (parts.size != 3) return null
+        val ts = parts[1].toLongOrNull() ?: return null
+        if ((currentNowMs - ts) !in -60_000L..expirationMs) return null
+        return Triple(Base64.Default.decode(parts[0]), ts, parts[2])
+    }
+
+    private fun findLatestCycleStart(entries: List<CycleEntry>): String? {
+        val bleedingDates = entries
+            .filter { (it.intensity ?: 0) > 0 }
+            .mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }
+            .sorted()
+        if (bleedingDates.isEmpty()) return null
+        var latest = bleedingDates[0]
+        for (i in 1 until bleedingDates.size) {
+            if (bleedingDates[i].toEpochDays() - bleedingDates[i - 1].toEpochDays() > 7L) {
+                latest = bleedingDates[i]
+            }
+        }
+        return latest.toString()
+    }
+
+    @Test
+    fun testSafUploadDebounceTiming_andImmediateFlushOnStop() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val crypto = RustSyncCryptoBridge(bridge)
+            val db = createInMemoryTestDatabase()
+            val store = TestDeviceStore()
+            val safUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fdebounce.bloom"
+            createOwnerSession(bridge, store, safUri)
+            val safStore = InMemorySafDriveStore()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+            try {
+                val syncManager = SyncManager(
+                    database = db,
+                    rustBridge = crypto,
+                    storage = store,
+                    googleDriveManager = safStore,
+                    scope = scope,
+                    changeDebounceMs = 1_500L
+                )
+
+                // Initial SAF upload & telemetry
+                db.cycleQueries.insertEntry("2026-11-01", 3, "Initial log", null, 2, "Cramps")
+                assertEquals(SAF_SYNC_TARGET_ID, syncManager.prepareAndUploadPayload())
+                assertEquals(1, safStore.pushCount)
+                assertNotNull(syncManager.lastUploadDurationMs.value)
+                assertTrue(syncManager.lastUploadDurationMs.value!! >= 0L)
+                assertFalse(store.hasPendingSyncUpload())
+
+                // Rapid edits coalesce during 1_500ms debounce: not uploaded at t=500ms, uploaded after 1_500ms
+                db.cycleQueries.insertEntry("2026-11-02", 4, "Rapid edit 1", null, 3, "Cramps")
+                delay(150)
+                db.cycleQueries.insertEntry("2026-11-03", 2, "Rapid edit 2", null, 1, "Headaches")
+                delay(500)
+                assertEquals(1, safStore.pushCount, "Debounce must hold upload before 1_500ms elapses")
+                assertTrue(store.hasPendingSyncUpload())
+
+                awaitCondition(timeoutMs = 3_500L) { safStore.pushCount == 2 && !store.hasPendingSyncUpload() }
+                assertNotNull(syncManager.lastUploadDurationMs.value)
+
+                // ON_STOP immediate 0ms flushPendingChanges() bypasses remaining debounce window
+                db.cycleQueries.insertEntry("2026-11-04", 1, "Before backgrounding", null, 0, null)
+                awaitCondition { syncManager.hasPendingChangesForTest() }
+                assertEquals(2, safStore.pushCount)
+                assertTrue(syncManager.flushPendingChanges())
+                assertEquals(3, safStore.pushCount)
+                assertFalse(store.hasPendingSyncUpload())
+                assertFalse(syncManager.hasPendingChangesForTest())
+            } finally {
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun testDelayedAsyncPairing_6hValidAndOver24hExpiredRejected_whileOwnerOffline() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val crypto = RustSyncCryptoBridge(bridge)
+            val safStore = InMemorySafDriveStore()
+
+            val ownerDb = createInMemoryTestDatabase()
+            val ownerStore = TestDeviceStore()
+            val safUri = "content://com.google.android.apps.docs.storage/document/owner%3A123"
+            createOwnerSession(bridge, ownerStore, safUri)
+            val ownerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+            val pairingCodeBytes: ByteArray
+            val ownerEntriesCount: Int
+            try {
+                val ownerSync = SyncManager(
+                    database = ownerDb,
+                    rustBridge = crypto,
+                    storage = ownerStore,
+                    googleDriveManager = safStore,
+                    scope = ownerScope,
+                    changeDebounceMs = 1_500L
+                )
+                bridge.savePartnerPermissions(PartnerPermissions(shareCyclePhase = true, shareFlowIntensity = true))
+                ownerDb.cycleQueries.insertEntry("2026-11-10", 4, null, null, null, null)
+                ownerDb.cycleQueries.insertEntry("2026-11-11", 3, null, null, null, null)
+                assertEquals(SAF_SYNC_TARGET_ID, ownerSync.prepareAndUploadPayload())
+                pairingCodeBytes = ownerSync.generateEphemeralPayload(SAF_SYNC_TARGET_ID)
+                ownerEntriesCount = ownerDb.cycleQueries.selectAllEntries().executeAsList().size
+            } finally {
+                ownerScope.cancel() // Owner goes completely offline
+            }
+
+            // 6 hours later (T + 21_600_000ms), Partner validates code and pulls while Owner is offline
+            val sixHoursLaterMs = Clock.System.now().toEpochMilliseconds() + 21_600_000L
+            val decodedWithin24h = decodePairingCode(bridge, pairingCodeBytes, sixHoursLaterMs)
+            assertNotNull(decodedWithin24h, "Pairing code must remain valid 6 hours after generation (24h window)")
+            val (partnerKey, codeTs, targetId) = decodedWithin24h
+            assertEquals(SAF_SYNC_TARGET_ID, targetId)
+
+            // Over 24 hours later (T + 86_400_001ms), age check rejects cleanly
+            val expiredDecoded = decodePairingCode(bridge, pairingCodeBytes, codeTs + 86_400_001L)
+            assertNull(expiredDecoded, "Pairing code older than 24h must fail age validation")
+
+            val partnerDb = createInMemoryTestDatabase()
+            val partnerStore = TestDeviceStore(
+                safUri = "content://com.google.android.apps.docs.storage/document/partner%3A123",
+                providerMode = SyncProviderMode.SAF_FILE
+            )
+            val partnerSession = SessionManager(bridge, partnerStore.asSessionStore())
+            partnerSession.completePartnerOnboarding(
+                targetId = targetId,
+                pinHash = bridge.generatePinHash("654321".encodeToByteArray()),
+                masterKey = bridge.generateRandomKey(),
+                secretKey = partnerKey,
+                salt = bridge.generateRandomKey()
+            )
+            val partnerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val partnerSync = SyncManager(
+                    database = partnerDb,
+                    rustBridge = crypto,
+                    storage = partnerStore,
+                    googleDriveManager = safStore,
+                    scope = partnerScope,
+                    changeDebounceMs = 1_500L
+                )
+                assertTrue(partnerSync.manualRefresh())
+                assertNotNull(partnerSync.lastPullDurationMs.value)
+                assertEquals(ownerEntriesCount, partnerDb.cycleQueries.selectAllEntries().executeAsList().size)
+            } finally {
+                partnerScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun testOfflineEditAppRestartSelfHeal_andPartnerAsyncPull() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val crypto = RustSyncCryptoBridge(bridge)
+            val safStore = InMemorySafDriveStore()
+
+            val ownerDb = createInMemoryTestDatabase()
+            val ownerStore = TestDeviceStore()
+            val safUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fheal.bloom"
+            createOwnerSession(bridge, ownerStore, safUri)
+            bridge.savePartnerPermissions(PartnerPermissions(shareCyclePhase = true, shareFlowIntensity = true))
+
+            // 1. Upload v1 online
+            val ownerScope1 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val ownerSync1 = SyncManager(
+                    database = ownerDb,
+                    rustBridge = crypto,
+                    storage = ownerStore,
+                    googleDriveManager = safStore,
+                    scope = ownerScope1,
+                    changeDebounceMs = 80L
+                )
+                ownerDb.cycleQueries.insertEntry("2026-11-01", 3, null, null, null, null)
+                assertEquals(SAF_SYNC_TARGET_ID, ownerSync1.prepareAndUploadPayload())
+                assertEquals(1, safStore.pushCount)
+                assertFalse(ownerStore.hasPendingSyncUpload())
+
+                // 2. Go offline -> edit -> debounce triggers RetryableFailure -> pending flags remain true
+                safStore.failWriteWithIo = true
+                ownerDb.cycleQueries.insertEntry("2026-11-02", 4, null, null, null, null)
+                awaitCondition {
+                    ownerStore.hasPendingSyncUpload() &&
+                        ownerSync1.hasPendingChangesForTest() &&
+                        ownerSync1.syncWarning.value != null
+                }
+                assertEquals(1, safStore.pushCount)
+            } finally {
+                ownerScope1.cancel() // App killed / closed before online recovery
+            }
+
+            // 3. Reopen app (new SyncManager on same storage + DB, ZERO new DB edits) while SAF write is restored
+            safStore.failWriteWithIo = false
+            val ownerScope2 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val ownerSync2 = SyncManager(
+                    database = ownerDb,
+                    rustBridge = crypto,
+                    storage = ownerStore,
+                    googleDriveManager = safStore,
+                    scope = ownerScope2,
+                    changeDebounceMs = 1_500L
+                )
+                awaitCondition {
+                    safStore.pushCount == 2 &&
+                        !ownerStore.hasPendingSyncUpload() &&
+                        !ownerSync2.hasPendingChangesForTest()
+                }
+                assertNotNull(ownerSync2.lastUploadDurationMs.value)
+            } finally {
+                ownerScope2.cancel() // Owner goes offline again
+            }
+
+            // 4. Partner comes online later and pulls asynchronously
+            val partnerDb = createInMemoryTestDatabase()
+            val partnerStore = TestDeviceStore(
+                targetSyncId = SAF_SYNC_TARGET_ID,
+                secretKey = ownerStore.getSyncSecretKey(),
+                syncRole = SyncRole.PARTNER,
+                safUri = safUri,
+                providerMode = SyncProviderMode.SAF_FILE
+            )
+            val partnerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val partnerSync = SyncManager(
+                    database = partnerDb,
+                    rustBridge = crypto,
+                    storage = partnerStore,
+                    googleDriveManager = safStore,
+                    scope = partnerScope,
+                    changeDebounceMs = 1_500L
+                )
+                assertEquals(SyncManager.PullOutcome.Success, partnerSync.executeBackgroundPull())
+                assertNotNull(partnerSync.lastPullDurationMs.value)
+                assertTrue(partnerStore.getLastImportedVersion() > 0L)
+                assertEquals(2, partnerDb.cycleQueries.selectAllEntries().executeAsList().size)
+            } finally {
+                partnerScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun testStaleDriveCacheSafety_olderVersionHandledAsNoOpWithoutOverwrite() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val crypto = RustSyncCryptoBridge(bridge)
+            val safStore = InMemorySafDriveStore()
+
+            val ownerDb = createInMemoryTestDatabase()
+            val ownerStore = TestDeviceStore()
+            val safUri = "content://com.google.android.apps.docs.storage/document/stale%3A1"
+            createOwnerSession(bridge, ownerStore, safUri)
+            bridge.savePartnerPermissions(PartnerPermissions(shareCyclePhase = true, shareFlowIntensity = true))
+
+            val ownerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val ownerSync = SyncManager(ownerDb, crypto, ownerStore, safStore, ownerScope, changeDebounceMs = 50L)
+                ownerDb.cycleQueries.insertEntry("2026-11-01", 3, null, null, null, null)
+                assertNotNull(ownerSync.prepareAndUploadPayload()) // v1
+                delay(5)
+                ownerDb.cycleQueries.insertEntry("2026-11-02", 4, null, null, null, null)
+                assertNotNull(ownerSync.prepareAndUploadPayload()) // v2
+                delay(5)
+                ownerDb.cycleQueries.insertEntry("2026-11-03", 5, null, null, null, null)
+                assertNotNull(ownerSync.prepareAndUploadPayload()) // v3
+            } finally {
+                ownerScope.cancel()
+            }
+            assertEquals(3, safStore.historyBlobs.size)
+            val v2Blob = safStore.historyBlobs[1]
+            val v3Blob = safStore.historyBlobs[2]
+
+            val partnerDb = createInMemoryTestDatabase()
+            val partnerStore = TestDeviceStore(
+                targetSyncId = SAF_SYNC_TARGET_ID,
+                secretKey = ownerStore.getSyncSecretKey(),
+                syncRole = SyncRole.PARTNER,
+                safUri = safUri
+            )
+            val partnerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val partnerSync = SyncManager(partnerDb, crypto, partnerStore, safStore, partnerScope, changeDebounceMs = 50L)
+                safStore.currentBlob = v3Blob
+                assertEquals(SyncManager.PullOutcome.Success, partnerSync.executeBackgroundPull())
+                val versionAfterV3 = partnerStore.getLastImportedVersion()
+                assertEquals(3, partnerDb.cycleQueries.selectAllEntries().executeAsList().size)
+
+                // Drive returns stale cached v2 blob -> must NoOp and keep all 3 entries intact
+                safStore.currentBlob = v2Blob
+                assertEquals(SyncManager.PullOutcome.NoOp, partnerSync.executeBackgroundPull())
+                assertEquals(versionAfterV3, partnerStore.getLastImportedVersion())
+                assertEquals(3, partnerDb.cycleQueries.selectAllEntries().executeAsList().size)
+            } finally {
+                partnerScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun testOwnerPartnerFullParity_permissionsAwaitingPeriodPrivacyAndKeyRotation() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val crypto = RustSyncCryptoBridge(bridge)
+            val safStore = InMemorySafDriveStore()
+
+            val ownerDb = createInMemoryTestDatabase()
+            val partnerDb = createInMemoryTestDatabase()
+            val safUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fparity.bloom"
+            val ownerStore = TestDeviceStore()
+            val (_, initialKey) = createOwnerSession(bridge, ownerStore, safUri)
+            val partnerStore = TestDeviceStore(
+                targetSyncId = SAF_SYNC_TARGET_ID,
+                secretKey = initialKey.copyOf(),
+                syncRole = SyncRole.PARTNER,
+                safUri = safUri
+            )
+
+            val ownerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val partnerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val ownerTracker = CycleTracker(bridge, ownerDb.cycleQueries, ownerScope)
+                val partnerTracker = CycleTracker(bridge, partnerDb.cycleQueries, partnerScope, isReadOnlyMode = { true })
+                val ownerSync = SyncManager(ownerDb, crypto, ownerStore, safStore, ownerScope, cycleTracker = ownerTracker, changeDebounceMs = 50L)
+                val partnerSync = SyncManager(partnerDb, crypto, partnerStore, safStore, partnerScope, cycleTracker = partnerTracker, changeDebounceMs = 50L)
+
+                val fullPermissions = PartnerPermissions(
+                    shareCyclePhase = true,
+                    shareFlowIntensity = true,
+                    shareSymptomsMoods = true,
+                    shareBirthControl = true,
+                    sharePregnancyTests = true,
+                    shareSexualActivity = true
+                )
+                bridge.savePartnerPermissions(fullPermissions)
+
+                // 1. Awaiting-period 0-flow parity
+                val utcToday = Clock.System.now().toLocalDateTime(TimeZone.UTC).date
+                ownerTracker.logNewPeriod(utcToday.minus(1, DateTimeUnit.DAY), intensity = 0, painLevel = 4, symptoms = "cramps")
+                awaitCondition { ownerDb.cycleQueries.selectAllEntries().executeAsList().size == 1 }
+                assertNotNull(ownerSync.prepareAndUploadPayload())
+                assertTrue(partnerSync.manualRefresh())
+                awaitCondition { partnerDb.cycleQueries.selectAllEntries().executeAsList().size == 1 }
+
+                assertEquals(ownerTracker.loggedDates.value, partnerTracker.loggedDates.value)
+                assertTrue(ownerTracker.loggedDates.value.isEmpty())
+                val awaitingOwnerPhase = resolveDashboardCyclePhase(
+                    isPartner = false,
+                    shareCyclePhase = true,
+                    latestCycleStartDate = findLatestCycleStart(ownerDb.cycleQueries.selectAllEntries().executeAsList()),
+                    avgLength = 28,
+                    calculatePhase = { d, len -> bridge.calculatePhase(d, len) }
+                )
+                val awaitingPartnerPhase = resolveDashboardCyclePhase(
+                    isPartner = true,
+                    shareCyclePhase = true,
+                    latestCycleStartDate = findLatestCycleStart(partnerDb.cycleQueries.selectAllEntries().executeAsList()),
+                    avgLength = 28,
+                    calculatePhase = { d, len -> bridge.calculatePhase(d, len) }
+                )
+                assertEquals("Hidden", awaitingOwnerPhase)
+                assertEquals(awaitingOwnerPhase, awaitingPartnerPhase)
+
+                // 2. Full multi-cycle parity (30-day cycles, BC, PT, symptoms, moods/notes)
+                val c1 = utcToday.minus(70, DateTimeUnit.DAY)
+                val c2 = utcToday.minus(40, DateTimeUnit.DAY)
+                val c3 = utcToday.minus(10, DateTimeUnit.DAY)
+                ownerTracker.logNewPeriodRange(c1, c1.plus(4, DateTimeUnit.DAY), intensity = 3, notes = "Cycle 1 note", painLevel = 3, symptoms = "cramps")
+                ownerTracker.logNewPeriodRange(c2, c2.plus(4, DateTimeUnit.DAY), intensity = 3, notes = "Cycle 2 note", painLevel = 4, symptoms = "headaches")
+                ownerTracker.logNewPeriodRange(c3, c3.plus(4, DateTimeUnit.DAY), intensity = 4, notes = "Cycle 3 note", painLevel = 2, symptoms = "cramps,nausea")
+                ownerDb.cycleQueries.setBirthControlWithReminder("Combined Oral Pill", "08:30", true)
+                ownerDb.cycleQueries.insertPregnancyTest(utcToday.minus(3, DateTimeUnit.DAY).toString(), "Negative")
+                awaitCondition { ownerTracker.loggedDates.value.size == 15 && ownerTracker.predictedDates.value.isNotEmpty() }
+
+                assertNotNull(ownerSync.prepareAndUploadPayload())
+                assertTrue(partnerSync.manualRefresh())
+                awaitCondition { partnerTracker.loggedDates.value.size == 15 && partnerTracker.predictedDates.value.isNotEmpty() }
+
+                assertEquals(ownerTracker.loggedDates.value, partnerTracker.loggedDates.value)
+                assertEquals(ownerTracker.predictedDates.value, partnerTracker.predictedDates.value)
+                assertEquals(ownerTracker.fertileDates.value, partnerTracker.fertileDates.value)
+                assertEquals(ownerTracker.currentCycleDay.value, partnerTracker.currentCycleDay.value)
+
+                val ownerEntries = ownerDb.cycleQueries.selectAllEntries().executeAsList().sortedBy { it.date }
+                val partnerEntries = partnerDb.cycleQueries.selectAllEntries().executeAsList().sortedBy { it.date }
+                val ownerAnalysis = ownerTracker.analyzeHistory(ownerEntries)
+                val partnerAnalysis = partnerTracker.analyzeHistory(partnerEntries)
+                assertEquals(ownerAnalysis, partnerAnalysis)
+
+                val ownerPhase = resolveDashboardCyclePhase(false, true, findLatestCycleStart(ownerEntries), ownerAnalysis.averageLength) { d, len ->
+                    bridge.calculatePhase(d, len)
+                }
+                val partnerPhase = resolveDashboardCyclePhase(true, true, findLatestCycleStart(partnerEntries), partnerAnalysis.averageLength) { d, len ->
+                    bridge.calculatePhase(d, len)
+                }
+                assertEquals(ownerPhase, partnerPhase)
+                assertEquals(ownerDb.cycleQueries.getBirthControl().executeAsOneOrNull()?.type, partnerDb.cycleQueries.getBirthControl().executeAsOneOrNull()?.type)
+                assertEquals(ownerDb.cycleQueries.selectAllPregnancyTests().executeAsList().size, partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().size)
+                assertEquals(ownerEntries.map { it.symptoms }, partnerEntries.map { it.symptoms })
+
+                // 3. Permission-filtered subset + notes == null privacy guarantee
+                val restrictedPerms = PartnerPermissions(
+                    shareCyclePhase = true,
+                    shareFlowIntensity = true,
+                    shareSymptomsMoods = false,
+                    shareBirthControl = true,
+                    sharePregnancyTests = false,
+                    shareSexualActivity = false
+                )
+                bridge.savePartnerPermissions(restrictedPerms)
+                assertNotNull(ownerSync.prepareAndUploadPayload())
+                assertTrue(partnerSync.manualRefresh(forceResync = true))
+                awaitCondition { partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().isEmpty() }
+                delay(50)
+
+                assertEquals(ownerTracker.loggedDates.value, partnerTracker.loggedDates.value)
+                assertEquals(ownerTracker.predictedDates.value, partnerTracker.predictedDates.value)
+                assertEquals(ownerTracker.fertileDates.value, partnerTracker.fertileDates.value)
+                assertEquals(ownerTracker.currentCycleDay.value, partnerTracker.currentCycleDay.value)
+                val filteredPartnerEntries = partnerDb.cycleQueries.selectAllEntries().executeAsList()
+                assertTrue(filteredPartnerEntries.all { it.notes == null && it.symptoms == null && it.painLevel == null })
+                assertTrue(ownerDb.cycleQueries.selectAllEntries().executeAsList().any { it.notes != null })
+
+                // 4. revokeAndRegenerate() key rotation: old key rejected cleanly, new code restores 100% match
+                bridge.savePartnerPermissions(fullPermissions)
+                val oldKey = ownerStore.getSyncSecretKey()!!
+                assertTrue(ownerSync.revokeAndRegenerate())
+                val rotatedKey = ownerStore.getSyncSecretKey()!!
+                assertFalse(oldKey.contentEquals(rotatedKey))
+
+                assertFalse(partnerSync.manualRefresh(forceResync = true))
+                assertNotNull(partnerSync.syncWarning.value)
+
+                val newCode = ownerSync.generateEphemeralPayload(SAF_SYNC_TARGET_ID)
+                val decodedNew = decodePairingCode(bridge, newCode, Clock.System.now().toEpochMilliseconds())
+                assertNotNull(decodedNew)
+                partnerStore.saveSyncSecretKey(decodedNew.first)
+                assertContentEquals(rotatedKey, decodedNew.first)
+
+                assertTrue(partnerSync.manualRefresh(forceResync = true))
+                awaitCondition { partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().size == 1 }
+                assertEquals(ownerTracker.loggedDates.value, partnerTracker.loggedDates.value)
+                assertEquals(ownerTracker.predictedDates.value, partnerTracker.predictedDates.value)
+                assertEquals(ownerTracker.fertileDates.value, partnerTracker.fertileDates.value)
+            } finally {
+                ownerScope.cancel()
+                partnerScope.cancel()
+            }
+        }
+    }
+}

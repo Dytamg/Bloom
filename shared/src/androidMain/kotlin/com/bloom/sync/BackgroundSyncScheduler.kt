@@ -9,20 +9,14 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
-import com.bloom.storage.SecureStorageManager
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 actual class BackgroundSyncScheduler(private val context: Context) : SyncUploadScheduler {
 
     private fun buildSyncConstraints(): Constraints {
-        val networkType = if (SecureStorageManager(context).getSyncProviderMode() == SyncProviderMode.SAF_FILE) {
-            NetworkType.NOT_REQUIRED
-        } else {
-            NetworkType.CONNECTED
-        }
         return Constraints.Builder()
-            .setRequiredNetworkType(networkType)
+            .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
             .build()
     }
 

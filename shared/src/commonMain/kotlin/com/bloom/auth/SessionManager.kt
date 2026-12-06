@@ -5,6 +5,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import com.bloom.ffi.RustBridge
 import com.bloom.storage.SecureStorageManager
+import com.bloom.sync.SAF_SYNC_TARGET_ID
+import com.bloom.sync.SyncProviderMode
+import com.bloom.sync.SyncRole
 import kotlinx.coroutines.*
 import app.cash.sqldelight.db.SqlDriver
 
@@ -28,6 +31,9 @@ interface SessionStore {
     fun clearAll()
     fun saveDerivationSalt(salt: ByteArray)
     fun saveSyncSecretKey(key: ByteArray)
+    fun saveSafFileUri(uri: String?) {}
+    fun saveSyncProviderMode(mode: SyncProviderMode) {}
+    fun saveSyncRole(role: SyncRole) {}
 }
 
 class SessionManager(
@@ -61,6 +67,9 @@ class SessionManager(
             override fun clearAll() { storage.clearAll() }
             override fun saveDerivationSalt(salt: ByteArray) { storage.saveDerivationSalt(salt) }
             override fun saveSyncSecretKey(key: ByteArray) { storage.saveSyncSecretKey(key) }
+            override fun saveSafFileUri(uri: String?) { storage.saveSafFileUri(uri) }
+            override fun saveSyncProviderMode(mode: SyncProviderMode) { storage.saveSyncProviderMode(mode) }
+            override fun saveSyncRole(role: SyncRole) { storage.saveSyncRole(role) }
         }
     )
 
@@ -83,7 +92,7 @@ class SessionManager(
 
     fun unlock() {
         sessionStore.setAuthFlowActive(false)
-        val isPartner = !sessionStore.getTargetSyncId().isNullOrEmpty() && sessionStore.getUserId() == null
+        val isPartner = !sessionStore.getTargetSyncId().isNullOrEmpty() && sessionStore.getUserId().isNullOrEmpty()
         _state.value = SessionState.Unlocked(isPartner)
     }
 
@@ -103,7 +112,15 @@ class SessionManager(
         _state.value = SessionState.Onboarding
     }
     
-    fun completeOnboarding(userId: String, pinHash: ByteArray, masterKey: ByteArray, salt: ByteArray, isRestore: Boolean = false) {
+    fun completeOnboarding(
+        userId: String,
+        pinHash: ByteArray,
+        masterKey: ByteArray,
+        salt: ByteArray,
+        isRestore: Boolean = false,
+        secretKey: ByteArray? = null,
+        safUri: String? = null
+    ) {
         try {
             if (sessionStore.getMasterKey() == null) {
                 sessionStore.saveMasterKey(masterKey)
@@ -111,11 +128,18 @@ class SessionManager(
             sessionStore.saveUserId(userId)
             sessionStore.savePinHash(pinHash)
             sessionStore.saveDerivationSalt(salt)
+            secretKey?.let { sessionStore.saveSyncSecretKey(it) }
+            safUri?.let {
+                sessionStore.saveSafFileUri(it)
+                sessionStore.saveSyncProviderMode(SyncProviderMode.SAF_FILE)
+                sessionStore.saveSyncRole(SyncRole.OWNER)
+            }
             _state.value = SessionState.Unlocked(isPartner = false, justRestored = isRestore)
         } finally {
             masterKey.fill(0)
             pinHash.fill(0)
             salt.fill(0)
+            secretKey?.fill(0)
         }
     }
 
@@ -126,6 +150,10 @@ class SessionManager(
             }
             sessionStore.saveTargetSyncId(targetId)
             sessionStore.savePinHash(pinHash)
+            sessionStore.saveSyncRole(SyncRole.PARTNER)
+            if (targetId == SAF_SYNC_TARGET_ID) {
+                sessionStore.saveSyncProviderMode(SyncProviderMode.SAF_FILE)
+            }
             secretKey?.let { 
                 sessionStore.saveSyncSecretKey(it)
             }

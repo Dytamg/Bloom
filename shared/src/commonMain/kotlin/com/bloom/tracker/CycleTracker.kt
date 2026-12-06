@@ -23,15 +23,15 @@ import kotlinx.datetime.plus
 
 @Serializable
 data class CyclePredictionResult(
-    val expectedPeriodDays: Set<String>,
-    val fertileWindow: Set<String>,
-    val currentDayOfCycle: Int
+    val expectedPeriodDays: Set<String> = emptySet(),
+    val fertileWindow: Set<String> = emptySet(),
+    val currentDayOfCycle: Int = 1
 )
 
 @Serializable
 data class CyclePrediction(
-    val estimated_length_days: Int,
-    val is_irregular: Boolean
+    val estimated_length_days: Int = 28,
+    val is_irregular: Boolean = false
 )
 
 data class CycleAnalysis(

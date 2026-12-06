@@ -2,6 +2,7 @@
 
 package com.bloom.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -83,7 +84,11 @@ fun LogEntryScreen(
     val dateString = currentDate.toString()
     val periodColor = LocalAppColors.current.primary
 
-    if (showDateRangePicker) {
+    AnimatedVisibility(
+        visible = showDateRangePicker,
+        enter = bloomOverlayEnter(),
+        exit = bloomOverlayExit()
+    ) {
         CustomDateRangePickerDialog(
             startDate = currentDate,
             endDate = endDate,
@@ -92,7 +97,11 @@ fun LogEntryScreen(
                 currentDate = s
                 endDate = e
                 showDateRangePicker = false
-            }
+            },
+            modifier = Modifier.animateEnterExit(
+                enter = bloomOverlayEnter(),
+                exit = bloomOverlayExit()
+            )
         )
     }
 
@@ -112,9 +121,12 @@ fun LogEntryScreen(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(vertical = 16.dp).then(
-                if (!isReadOnly) Modifier.clickable { showDateRangePicker = true } else Modifier
-            )
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .padding(vertical = 16.dp)
+                .then(
+                    if (!isReadOnly) Modifier.clickable { showDateRangePicker = true } else Modifier
+                )
         ) {
             Text("Date Range: ", fontWeight = FontWeight.Bold)
             Card(
@@ -298,7 +310,10 @@ fun LogEntryScreen(
             Spacer(Modifier.height(8.dp))
         }
         
-        TextButton(onClick = onCancel) {
+        TextButton(
+            onClick = onCancel,
+            modifier = Modifier.heightIn(min = 48.dp)
+        ) {
             Text(if (isReadOnly) "Close" else "Cancel", color = Color.Gray)
         }
     }
@@ -438,7 +453,8 @@ fun CustomDateRangePickerDialog(
     startDate: LocalDate,
     endDate: LocalDate,
     onDismiss: () -> Unit,
-    onConfirm: (LocalDate, LocalDate) -> Unit
+    onConfirm: (LocalDate, LocalDate) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var selStart by remember { mutableStateOf<LocalDate?>(startDate) }
     var selEnd by remember { mutableStateOf<LocalDate?>(endDate) }
@@ -465,6 +481,7 @@ fun CustomDateRangePickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = modifier,
         containerColor = LocalAppColors.current.surface,
         title = {
             Column {

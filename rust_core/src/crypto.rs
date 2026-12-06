@@ -201,3 +201,68 @@ pub fn decrypt_from_sync_internal(encrypted_base64: &str, shared_key_base64: &st
     let decrypted = cipher.decrypt(&nonce, ciphertext).ok()?;
     String::from_utf8(decrypted).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_argon2id_determinism_and_distinct_salts() {
+        let key_a1 = derive_key_argon2("987654", b"salt_alpha_123456");
+        let key_a2 = derive_key_argon2("987654", b"salt_alpha_123456");
+        let key_b = derive_key_argon2("987654", b"salt_beta__123456");
+
+        assert_eq!(key_a1.len(), 32);
+        assert_eq!(key_a1, key_a2);
+        assert_ne!(key_a1, key_b);
+        assert!(derive_key_argon2("987654", b"").is_empty());
+        assert!(derive_key_argon2(&"1".repeat(1025), b"salt_alpha_123456").is_empty());
+    }
+
+    #[test]
+    fn test_xchacha20_poly1305_roundtrip_and_wrong_key() {
+        let key = generate_random_key_internal();
+        let wrong_key = generate_random_key_internal();
+        let plaintext = r#"{"entries":[{"date":"2026-02-01","intensity":3}]}"#;
+
+        let encrypted = encrypt_data(plaintext, "partner_abc", &key);
+        assert!(encrypted.len() > 24);
+
+        let decrypted = decrypt_payload_internal(&encrypted, "partner_abc", &key);
+        assert_eq!(decrypted.as_deref(), Some(plaintext));
+
+        assert!(decrypt_payload_internal(&encrypted, "partner_abc", &wrong_key).is_none());
+        assert!(decrypt_payload_internal(&encrypted, "wrong_partner", &key).is_none());
+    }
+
+    #[test]
+    fn test_one_bit_tamper_rejection() {
+        let key = generate_random_key_internal();
+        let key_b64 = general_purpose::STANDARD.encode(&*key);
+        let plaintext = "sensitive_cycle_payload";
+
+        let mut encrypted = encrypt_data(plaintext, "partner_1", &key);
+        let last = encrypted.len() - 1;
+        encrypted[last] ^= 0x01;
+        assert!(decrypt_payload_internal(&encrypted, "partner_1", &key).is_none());
+
+        let sync_b64 = encrypt_for_sync_internal(plaintext, &key_b64).unwrap();
+        let mut sync_bytes = general_purpose::STANDARD.decode(&sync_b64).unwrap();
+        sync_bytes[25] ^= 0x01;
+        let tampered_b64 = general_purpose::STANDARD.encode(&sync_bytes);
+        assert!(decrypt_from_sync_internal(&tampered_b64, &key_b64).is_none());
+    }
+
+    #[test]
+    fn test_oversized_payload_rejection() {
+        let key = generate_random_key_internal();
+        let key_b64 = general_purpose::STANDARD.encode(&*key);
+        let oversized = "X".repeat(MAX_JNI_INPUT_BYTES + 1);
+        let oversized_bytes = vec![0u8; MAX_JNI_INPUT_BYTES + 25];
+
+        assert!(encrypt_data(&oversized, "partner_1", &key).is_empty());
+        assert!(decrypt_payload_internal(&oversized_bytes, "partner_1", &key).is_none());
+        assert!(encrypt_for_sync_internal(&oversized, &key_b64).is_none());
+        assert!(decrypt_from_sync_internal(&oversized, &key_b64).is_none());
+    }
+}

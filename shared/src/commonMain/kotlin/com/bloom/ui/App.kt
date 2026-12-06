@@ -10,7 +10,7 @@ import app.cash.sqldelight.coroutines.mapToOneOrNull
 import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.*
 import androidx.compose.animation.*
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -29,6 +29,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.bloom.db.BloomDatabase
@@ -39,7 +41,6 @@ import com.bloom.storage.SecureStorageManager
 import com.bloom.auth.SessionManager
 import com.bloom.auth.SessionState
 import com.bloom.auth.BiometricPromptEffect
-import com.bloom.auth.GoogleAuthManager
 import com.bloom.sync.SyncManager
 import com.bloom.sync.SyncProviderMode
 import com.bloom.sync.SyncRole
@@ -49,12 +50,13 @@ import com.bloom.sync.rememberSyncBlobClient
 import com.bloom.utils.AppJson
 import com.bloom.utils.AppStrings
 import kotlinx.coroutines.withContext
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.bloom.auth.rememberGoogleAuthManager
 
 sealed class Screen {
     object Home : Screen()
@@ -68,15 +70,34 @@ sealed class Screen {
 sealed class OnboardingStage {
     open fun clearCredentials() {}
     object Welcome : OnboardingStage()
-    data class RecoveryWarning(val userId: String) : OnboardingStage()
-    object Restore : OnboardingStage()
-    object ConnectPartner : OnboardingStage()
-    data class CreatePin(val userId: String, val isPartner: Boolean = false, val isRestore: Boolean = false, val secretKey: ByteArray? = null) : OnboardingStage() {
+    data class RecoveryWarning(val userId: String, val secretKey: ByteArray? = null) : OnboardingStage() {
         override fun clearCredentials() {
             secretKey?.fill(0)
         }
     }
-    data class BiometricsSetup(val userId: String, val hash: ByteArray, val masterKey: ByteArray, val salt: ByteArray, val isPartner: Boolean, val isRestore: Boolean, val secretKey: ByteArray?) : OnboardingStage() {
+    object Restore : OnboardingStage()
+    object ConnectPartner : OnboardingStage()
+    data class CreatePin(
+        val userId: String,
+        val isPartner: Boolean = false,
+        val isRestore: Boolean = false,
+        val secretKey: ByteArray? = null,
+        val safUri: String? = null
+    ) : OnboardingStage() {
+        override fun clearCredentials() {
+            secretKey?.fill(0)
+        }
+    }
+    data class BiometricsSetup(
+        val userId: String,
+        val hash: ByteArray,
+        val masterKey: ByteArray,
+        val salt: ByteArray,
+        val isPartner: Boolean,
+        val isRestore: Boolean,
+        val secretKey: ByteArray?,
+        val safUri: String? = null
+    ) : OnboardingStage() {
         override fun clearCredentials() {
             hash.fill(0)
             masterKey.fill(0)
@@ -89,6 +110,32 @@ sealed class OnboardingStage {
 internal fun resetOnboardingStage(current: OnboardingStage): OnboardingStage {
     current.clearCredentials()
     return OnboardingStage.Welcome
+}
+
+private fun onboardingStageOrder(stage: OnboardingStage): Int = when (stage) {
+    is OnboardingStage.Welcome -> 0
+    is OnboardingStage.RecoveryWarning,
+    is OnboardingStage.Restore,
+    is OnboardingStage.ConnectPartner -> 1
+    is OnboardingStage.CreatePin -> 2
+    is OnboardingStage.BiometricsSetup -> 3
+}
+
+@Composable
+private fun BloomNavBarIcon(icon: ImageVector, selected: Boolean) {
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1.08f else 1.0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "NavIconScale"
+    )
+    Icon(
+        imageVector = icon,
+        contentDescription = null,
+        modifier = Modifier.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+    )
 }
 
 private fun performFullSessionReset(
@@ -106,7 +153,7 @@ private fun performFullSessionReset(
     backgroundSyncScheduler?.cancelPendingUpload()
     storage.saveSyncRole(SyncRole.NONE)
     storage.saveSafFileUri(null)
-    onProviderModeChanged(SyncProviderMode.DRIVE_API)
+    onProviderModeChanged(SyncProviderMode.SAF_FILE)
     cycleQueries.deleteAllEntries()
     cycleQueries.deleteAllPregnancyTests()
     cycleQueries.deleteAllReminders()
@@ -145,13 +192,12 @@ fun App(
     val coroutineScope = rememberCoroutineScope { GlobalExceptionHandler }
     val cycleTracker = remember(rustBridge, cycleQueries, coroutineScope, storage) { 
         CycleTracker(rustBridge, cycleQueries, coroutineScope).apply {
-            isReadOnlyMode = { storage.getTargetSyncId() != null && storage.getUserId() == null }
+            isReadOnlyMode = { !storage.getTargetSyncId().isNullOrEmpty() && storage.getUserId().isNullOrEmpty() }
         }
     }
 
-    var syncProviderMode by remember { mutableStateOf(storage.getSyncProviderMode()) }
-    val googleAuthManager = rememberGoogleAuthManager(storage)
-    val syncBlobClient = rememberSyncBlobClient(storage, googleAuthManager, syncProviderMode)
+    var syncProviderMode by remember { mutableStateOf(SyncProviderMode.SAF_FILE) }
+    val syncBlobClient = rememberSyncBlobClient(storage)
     val syncManager = remember(database, rustBridge, storage, syncBlobClient, cycleTracker, backgroundSyncScheduler, isInitializing) { 
         if (isInitializing) null else SyncManager(
             database = database,
@@ -160,7 +206,7 @@ fun App(
             googleDriveManager = syncBlobClient,
             cycleTracker = cycleTracker,
             backgroundSyncScheduler = backgroundSyncScheduler,
-            changeDebounceMs = 30_000L
+            changeDebounceMs = 1_500L
         ) 
     }
 
@@ -195,6 +241,15 @@ fun App(
                     }
                 }
                 sessionManager.lock()
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                val currentState = sessionManager.state.value
+                if (currentState is SessionState.Unlocked && currentState.isPartner) {
+                    currentSyncManager?.let { manager ->
+                        manager.scope.launch(Dispatchers.IO) {
+                            manager.manualRefresh()
+                        }
+                    }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -363,7 +418,6 @@ fun App(
                     storage = storage,
                     rustBridge = rustBridge,
                     notificationScheduler = notificationScheduler,
-                    googleAuthManager = googleAuthManager,
                     backgroundSyncScheduler = backgroundSyncScheduler,
                     onTriggerStepUpAuth = { triggerStepUpAuth++ },
                     stepUpFallbackTrigger = stepUpFallbackTrigger,
@@ -397,7 +451,7 @@ fun SplashScreen() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalEncodingApi::class)
 @Composable
 fun AppContent(
     sessionState: SessionState,
@@ -417,7 +471,6 @@ fun AppContent(
     storage: SecureStorageManager,
     rustBridge: RustBridge,
     notificationScheduler: com.bloom.notifications.NotificationScheduler,
-    googleAuthManager: GoogleAuthManager,
     backgroundSyncScheduler: com.bloom.sync.SyncUploadScheduler? = null,
     onTriggerStepUpAuth: () -> Unit,
     stepUpFallbackTrigger: Int = 0,
@@ -439,30 +492,80 @@ fun AppContent(
             showStepUpPinScreen = true
         }
     }
-    when (val state = sessionState) {
-        is SessionState.Onboarding -> {
-            AppBackHandler(enabled = onboardingStage !is OnboardingStage.Welcome) {
-                onOnboardingStageChange(OnboardingStage.Welcome)
+    AnimatedContent(
+        targetState = sessionState,
+        transitionSpec = { bloomSessionTransition() },
+        contentKey = { state ->
+            when (state) {
+                is SessionState.Onboarding -> "onboarding"
+                is SessionState.Locked -> "locked"
+                is SessionState.Unlocked -> "unlocked_${state.isPartner}"
             }
-            when (val stage = onboardingStage) {
+        },
+        label = "SessionStateTransition"
+    ) { state ->
+        when (state) {
+            is SessionState.Onboarding -> {
+                AppBackHandler(enabled = onboardingStage !is OnboardingStage.Welcome) {
+                    onOnboardingStageChange(OnboardingStage.Welcome)
+                }
+                AnimatedContent(
+                    targetState = onboardingStage,
+                    transitionSpec = {
+                        bloomStepTransition(
+                            initialOrder = onboardingStageOrder(initialState),
+                            targetOrder = onboardingStageOrder(targetState)
+                        )
+                    },
+                    contentKey = { it::class.simpleName ?: "stage" },
+                    label = "OnboardingStageTransition"
+                ) { stage ->
+                    when (stage) {
                 is OnboardingStage.Welcome -> LoginScreen(
-                    onLogin = { id -> onOnboardingStageChange(OnboardingStage.RecoveryWarning(id)) },
+                    onLogin = { id ->
+                        val generatedKey = rustBridge.generateRandomKey()
+                        onOnboardingStageChange(OnboardingStage.RecoveryWarning(id, generatedKey))
+                    },
                     onRestore = { onOnboardingStageChange(OnboardingStage.Restore) },
                     onPartnerConnect = { onOnboardingStageChange(OnboardingStage.ConnectPartner) }
                 )
-                is OnboardingStage.RecoveryWarning -> RecoveryKeyWarningScreen(
-                    userId = stage.userId,
-                    storage = storage,
-                    onConfirmed = { onOnboardingStageChange(OnboardingStage.CreatePin(stage.userId, isPartner = false)) }
-                )
+                is OnboardingStage.RecoveryWarning -> {
+                    val recoveryKeyBase64 = remember(stage.secretKey) {
+                        stage.secretKey?.let { Base64.Default.encode(it) } ?: ""
+                    }
+                    RecoveryKeyWarningScreen(
+                        userId = stage.userId,
+                        recoveryKeyBase64 = recoveryKeyBase64,
+                        storage = storage,
+                        onConfirmed = {
+                            onOnboardingStageChange(
+                                OnboardingStage.CreatePin(
+                                    userId = stage.userId,
+                                    isPartner = false,
+                                    secretKey = stage.secretKey?.copyOf()
+                                )
+                            )
+                        }
+                    )
+                }
                 is OnboardingStage.Restore -> InputIdentityScreen(
-                    onIdEntered = { id -> onOnboardingStageChange(OnboardingStage.CreatePin(id, isPartner = false, isRestore = true)) },
+                    storage = storage,
+                    onRestoreEntered = { id, keyBytes, safUri ->
+                        onOnboardingStageChange(
+                            OnboardingStage.CreatePin(
+                                userId = id,
+                                isPartner = false,
+                                isRestore = true,
+                                secretKey = keyBytes,
+                                safUri = safUri
+                            )
+                        )
+                    },
                     onBack = { onOnboardingStageChange(OnboardingStage.Welcome) }
                 )
                 is OnboardingStage.ConnectPartner -> ConnectPartnerScreen(
                     rustBridge = rustBridge,
                     storage = storage,
-                    googleAuthManager = googleAuthManager,
                     onIdEntered = { id, key -> onOnboardingStageChange(OnboardingStage.CreatePin(id, isPartner = true, secretKey = key)) },
                     onBack = { onOnboardingStageChange(OnboardingStage.Welcome) },
                     onProviderModeChanged = onProviderModeChanged
@@ -477,7 +580,8 @@ fun AppContent(
                             salt = salt,
                             isPartner = stage.isPartner,
                             isRestore = stage.isRestore,
-                            secretKey = stage.secretKey?.copyOf()
+                            secretKey = stage.secretKey?.copyOf(),
+                            safUri = stage.safUri
                         ))
                     }
                 )
@@ -488,7 +592,18 @@ fun AppContent(
                             if (stage.isPartner) {
                                 sessionManager.completePartnerOnboarding(stage.userId, stage.hash, stage.masterKey, stage.secretKey, stage.salt)
                             } else {
-                                sessionManager.completeOnboarding(stage.userId, stage.hash, stage.masterKey, stage.salt, isRestore = stage.isRestore)
+                                if (stage.safUri != null) {
+                                    onProviderModeChanged(SyncProviderMode.SAF_FILE)
+                                }
+                                sessionManager.completeOnboarding(
+                                    userId = stage.userId,
+                                    pinHash = stage.hash,
+                                    masterKey = stage.masterKey,
+                                    salt = stage.salt,
+                                    isRestore = stage.isRestore,
+                                    secretKey = stage.secretKey,
+                                    safUri = stage.safUri
+                                )
                             }
                             onOnboardingStageChange(OnboardingStage.Welcome)
                         },
@@ -497,15 +612,27 @@ fun AppContent(
                             if (stage.isPartner) {
                                 sessionManager.completePartnerOnboarding(stage.userId, stage.hash, stage.masterKey, stage.secretKey, stage.salt)
                             } else {
-                                sessionManager.completeOnboarding(stage.userId, stage.hash, stage.masterKey, stage.salt, isRestore = stage.isRestore)
+                                if (stage.safUri != null) {
+                                    onProviderModeChanged(SyncProviderMode.SAF_FILE)
+                                }
+                                sessionManager.completeOnboarding(
+                                    userId = stage.userId,
+                                    pinHash = stage.hash,
+                                    masterKey = stage.masterKey,
+                                    salt = stage.salt,
+                                    isRestore = stage.isRestore,
+                                    secretKey = stage.secretKey,
+                                    safUri = stage.safUri
+                                )
                             }
                             onOnboardingStageChange(OnboardingStage.Welcome)
                         }
                     )
                 }
+                    }
+                }
             }
-        }
-        is SessionState.Locked -> {
+            is SessionState.Locked -> {
             LockScreen(
                 rustBridge = rustBridge,
                 storage = storage,
@@ -537,27 +664,49 @@ fun AppContent(
                 rustBridge.getPartnerPermissions()
             }
 
-            // Auto-Refresh on Unlock (for all accounts and partners)
+            // Auto-Refresh on Unlock + Foreground Partner Polling
             var hasRunUnlockRefresh by remember(state) { mutableStateOf(false) }
             LaunchedEffect(syncManager, syncProviderMode, state) {
-                if (hasRunUnlockRefresh || syncManager == null || syncProviderMode != storage.getSyncProviderMode()) {
+                if (syncManager == null || syncProviderMode != storage.getSyncProviderMode()) {
                     return@LaunchedEffect
                 }
-                hasRunUnlockRefresh = true
-                try {
-                    cycleTracker.refreshCycleState()
-                    if (state.isPartner || state.justRestored) {
-                        withContext(Dispatchers.IO) {
-                            val forceInitialSaf = state.isPartner &&
-                                syncProviderMode == SyncProviderMode.SAF_FILE &&
-                                storage.getLastSyncTimestamp() == 0L
-                            syncManager.manualRefresh(forceResync = forceInitialSaf)
-                        }
+                if (!hasRunUnlockRefresh) {
+                    hasRunUnlockRefresh = true
+                    try {
                         cycleTracker.refreshCycleState()
-                        permsVersion++
+                        if (state.isPartner || state.justRestored) {
+                            withContext(Dispatchers.IO) {
+                                val forceInitialSaf = state.justRestored || (
+                                    state.isPartner &&
+                                        syncProviderMode == SyncProviderMode.SAF_FILE &&
+                                        storage.getLastSyncTimestamp() == 0L
+                                )
+                                syncManager.manualRefresh(forceResync = forceInitialSaf)
+                            }
+                            cycleTracker.refreshCycleState()
+                            permsVersion++
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        println("BloomSync: Startup partner refresh failed: ${e::class.simpleName}: ${e.message}")
                     }
-                } catch (e: Exception) {
-                    println("BloomSync: Startup partner refresh failed: ${e::class.simpleName}: ${e.message}")
+                }
+                if (state.isPartner) {
+                    while (isActive) {
+                        delay(45_000L)
+                        try {
+                            withContext(Dispatchers.IO) {
+                                syncManager.manualRefresh()
+                            }
+                            cycleTracker.refreshCycleState()
+                            permsVersion++
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            println("BloomSync: Foreground partner poll failed: ${e::class.simpleName}: ${e.message}")
+                        }
+                    }
                 }
             }
             
@@ -574,68 +723,18 @@ fun AppContent(
                 }
             }
 
-            if (showStepUpPinScreen) {
-                stepUpLockedUntil = storage.getPinLockoutUntil()
-                stepUpFailedAttempts = storage.getFailedPinAttempts()
-                val stepUpNow = Clock.System.now().toEpochMilliseconds()
-                if (stepUpFailedAttempts >= 5 && stepUpNow < stepUpLockedUntil) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("Too many failed attempts. Please wait 30 seconds.",
-                            color = Color.Red,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            modifier = Modifier.padding(32.dp))
-                    }
-                } else {
-                LockScreen(
-                    rustBridge = rustBridge,
-                    storage = storage,
-                    pinHash = storage.getPinHash(),
-                    onUnlocked = {
-                        stepUpFailedAttempts = 0
-                        storage.saveFailedPinAttempts(0)
-                        storage.savePinLockoutUntil(0L)
-                        showStepUpPinScreen = false
-                        onScreenChange(Screen.PartnerPermissions)
-                    },
-                    onReset = {
-                        stepUpFailedAttempts++
-                        storage.saveFailedPinAttempts(stepUpFailedAttempts)
-                        if (stepUpFailedAttempts >= 5) {
-                            stepUpLockedUntil = Clock.System.now().toEpochMilliseconds() + 30_000L
-                            storage.savePinLockoutUntil(stepUpLockedUntil)
-                        }
-                        showStepUpPinScreen = false
-                    }
-                )
-                }
-            } else if (showLogScreen || editingEntry != null) {
-                Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
-                    Box(modifier = Modifier.padding(padding)) {
-                        LogEntryScreen(
-                            initialEntry = editingEntry,
-                            initialEndDate = editingEndDate,
-                            isReadOnly = state.isPartner,
-                            onSave = { startDate, endDate, intensity, notes, sexualRelations, painLevel, symptoms ->
-                                if (!state.isPartner) {
-                                    cycleTracker.logNewPeriodRange(
-                                        kotlinx.datetime.LocalDate.parse(startDate), 
-                                        kotlinx.datetime.LocalDate.parse(endDate), 
-                                        intensity, notes, sexualRelations, painLevel, symptoms
-                                    )
-                                }
-                                onShowLogScreenChange(false)
-                                editingEntry = null
-                                editingEndDate = null
-                            },
-                            onCancel = { 
-                                onShowLogScreenChange(false)
-                                editingEntry = null
-                                editingEndDate = null
-                            }
-                        )
-                    }
-                }
-            } else {
+            var cachedLogEntry by remember { mutableStateOf<CycleEntry?>(null) }
+            var cachedLogEndDate by remember { mutableStateOf<String?>(null) }
+            if (editingEntry != null) {
+                cachedLogEntry = editingEntry
+                cachedLogEndDate = editingEndDate
+            } else if (showLogScreen) {
+                cachedLogEntry = null
+                cachedLogEndDate = null
+            }
+            val isLogOverlayVisible = showLogScreen || editingEntry != null
+
+            Box(modifier = Modifier.fillMaxSize()) {
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     bottomBar = {
@@ -644,7 +743,7 @@ fun AppContent(
                             tonalElevation = 8.dp
                         ) {
                             NavigationBarItem(
-                                icon = { Icon(Icons.Default.Home, contentDescription = null) },
+                                icon = { BloomNavBarIcon(Icons.Default.Home, currentScreen is Screen.Home) },
                                 label = { Text("Home", style = MaterialTheme.typography.labelSmall) },
                                 selected = currentScreen is Screen.Home,
                                 onClick = { onScreenChange(Screen.Home) },
@@ -652,21 +751,21 @@ fun AppContent(
                             )
                             if (!state.isPartner) {
                                 NavigationBarItem(
-                                    icon = { Icon(Icons.Default.CalendarMonth, contentDescription = null) },
+                                    icon = { BloomNavBarIcon(Icons.Default.CalendarMonth, currentScreen is Screen.Calendar) },
                                     label = { Text("Calendar", style = MaterialTheme.typography.labelSmall) },
                                     selected = currentScreen is Screen.Calendar,
                                     onClick = { onScreenChange(Screen.Calendar) },
                                     colors = NavigationBarItemDefaults.colors(selectedIconColor = appColors.secondary, indicatorColor = appColors.secondary.copy(alpha=0.1f))
                                 )
                                 NavigationBarItem(
-                                    icon = { Icon(Icons.Default.Favorite, contentDescription = null) },
+                                    icon = { BloomNavBarIcon(Icons.Default.Favorite, currentScreen is Screen.Hub) },
                                     label = { Text("Hub", style = MaterialTheme.typography.labelSmall) },
                                     selected = currentScreen is Screen.Hub,
                                     onClick = { onScreenChange(Screen.Hub) },
                                     colors = NavigationBarItemDefaults.colors(selectedIconColor = appColors.secondary, indicatorColor = appColors.secondary.copy(alpha=0.1f))
                                 )
                                 NavigationBarItem(
-                                    icon = { Icon(Icons.Default.Group, contentDescription = null) },
+                                    icon = { BloomNavBarIcon(Icons.Default.Group, currentScreen is Screen.ShareSyncCode || currentScreen is Screen.PartnerPermissions) },
                                     label = { Text("Partner", style = MaterialTheme.typography.labelSmall) },
                                     selected = currentScreen is Screen.ShareSyncCode || currentScreen is Screen.PartnerPermissions,
                                     onClick = { 
@@ -678,7 +777,7 @@ fun AppContent(
                                 // Partner: show tabs based on owner-granted permissions
                                 if (partnerPerms.shareCyclePhase || partnerPerms.shareFlowIntensity || partnerPerms.shareSymptomsMoods || partnerPerms.shareSexualActivity) {
                                     NavigationBarItem(
-                                        icon = { Icon(Icons.Default.CalendarMonth, contentDescription = null) },
+                                        icon = { BloomNavBarIcon(Icons.Default.CalendarMonth, currentScreen is Screen.Calendar) },
                                         label = { Text("Calendar", style = MaterialTheme.typography.labelSmall) },
                                         selected = currentScreen is Screen.Calendar,
                                         onClick = { onScreenChange(Screen.Calendar) },
@@ -687,7 +786,7 @@ fun AppContent(
                                 }
                                 if (partnerPerms.shareBirthControl || partnerPerms.sharePregnancyTests) {
                                     NavigationBarItem(
-                                        icon = { Icon(Icons.Default.Favorite, contentDescription = null) },
+                                        icon = { BloomNavBarIcon(Icons.Default.Favorite, currentScreen is Screen.Hub) },
                                         label = { Text("Hub", style = MaterialTheme.typography.labelSmall) },
                                         selected = currentScreen is Screen.Hub,
                                         onClick = { onScreenChange(Screen.Hub) },
@@ -708,7 +807,6 @@ fun AppContent(
                     }
                     
                     val syncWarning by (syncManager?.syncWarning ?: kotlinx.coroutines.flow.MutableStateFlow(null)).collectAsState()
-                    val syncAuthRequired by (syncManager?.syncAuthRequired ?: kotlinx.coroutines.flow.MutableStateFlow(false)).collectAsState()
                     val safAccessLostFromManager by (syncManager?.safAccessLost ?: kotlinx.coroutines.flow.MutableStateFlow(false)).collectAsState()
                     val lastSuccessfulSyncWallclock by (
                         syncManager?.lastSuccessfulSyncWallclock
@@ -792,9 +890,7 @@ fun AppContent(
                             !safBannerDismissed
                         )
                     val isSyncConfigured = state.isPartner ||
-                        (syncProviderMode == SyncProviderMode.SAF_FILE && hasConfiguredSafSync) ||
-                        !storage.getPrimarySyncFileId().isNullOrBlank() ||
-                        !storage.getPartnerEmail().isNullOrBlank()
+                        (syncProviderMode == SyncProviderMode.SAF_FILE && hasConfiguredSafSync)
 
                     Column(modifier = Modifier.padding(padding).fillMaxSize()) {
                         if (showSafAccessLostBanner) {
@@ -867,44 +963,6 @@ fun AppContent(
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             when {
-                                                syncAuthRequired -> {
-                                                    Button(
-                                                        enabled = !isSyncBannerBusy,
-                                                        onClick = {
-                                                            isSyncBannerBusy = true
-                                                            bannerScope.launch {
-                                                                try {
-                                                                    val signedIn = googleAuthManager.signIn()
-                                                                    if (signedIn) {
-                                                                        withContext(Dispatchers.IO) {
-                                                                            if (state.isPartner) {
-                                                                                syncManager.manualRefresh()
-                                                                            } else {
-                                                                                syncManager.prepareAndUploadPayload() ?: syncManager.manualRefresh()
-                                                                            }
-                                                                        }
-                                                                        cycleTracker.refreshCycleState()
-                                                                        permsVersion++
-                                                                    }
-                                                                } finally {
-                                                                    isSyncBannerBusy = false
-                                                                }
-                                                            }
-                                                        },
-                                                        colors = ButtonDefaults.buttonColors(
-                                                            containerColor = MaterialTheme.colorScheme.primary,
-                                                            contentColor = MaterialTheme.colorScheme.onPrimary
-                                                        ),
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                                        modifier = Modifier.heightIn(min = 48.dp)
-                                                    ) {
-                                                        Text(
-                                                            AppStrings.get("sync_banner_reconnect_drive"),
-                                                            style = MaterialTheme.typography.labelMedium
-                                                        )
-                                                    }
-                                                }
                                                 isClockSkewOrRollback -> {
                                                     Button(
                                                         enabled = !isSyncBannerBusy,
@@ -980,32 +1038,7 @@ fun AppContent(
 
                         AnimatedContent(
                             targetState = currentScreen,
-                            transitionSpec = {
-                                val targetIdx = when (targetState) {
-                                    is Screen.Home -> 0
-                                    is Screen.Calendar -> 1
-                                    is Screen.Hub -> 2
-                                    is Screen.ShareSyncCode, is Screen.PartnerPermissions, is Screen.PartnerSettings -> 3
-                                }
-                                val initialIdx = when (initialState) {
-                                    is Screen.Home -> 0
-                                    is Screen.Calendar -> 1
-                                    is Screen.Hub -> 2
-                                    is Screen.ShareSyncCode, is Screen.PartnerPermissions, is Screen.PartnerSettings -> 3
-                                }
-                                val animSpec = tween<androidx.compose.ui.unit.IntOffset>(durationMillis = 220, easing = FastOutSlowInEasing)
-                                val fadeSpec = tween<Float>(durationMillis = 220, easing = FastOutSlowInEasing)
-
-                                if (targetIdx > initialIdx) {
-                                    (slideInHorizontally(animationSpec = animSpec) { it } + fadeIn(animationSpec = fadeSpec))
-                                        .togetherWith(slideOutHorizontally(animationSpec = animSpec) { -it / 3 } + fadeOut(animationSpec = fadeSpec))
-                                } else if (targetIdx < initialIdx) {
-                                    (slideInHorizontally(animationSpec = animSpec) { -it } + fadeIn(animationSpec = fadeSpec))
-                                        .togetherWith(slideOutHorizontally(animationSpec = animSpec) { it / 3 } + fadeOut(animationSpec = fadeSpec))
-                                } else {
-                                    fadeIn(animationSpec = fadeSpec).togetherWith(fadeOut(animationSpec = fadeSpec))
-                                }
-                            },
+                            transitionSpec = { bloomScreenTransition(initialState, targetState) },
                             label = "TabMenuSlideTransition",
                             modifier = Modifier.fillMaxSize()
                         ) { targetScreen ->
@@ -1018,7 +1051,6 @@ fun AppContent(
                                     userId = userId,
                                     isPartnerView = state.isPartner,
                                     syncManager = syncManager,
-                                    googleAuthManager = googleAuthManager,
                                     partnerPerms = partnerPerms,
                                     onSyncComplete = { permsVersion++ },
                                     queries = cycleQueries,
@@ -1123,7 +1155,9 @@ fun AppContent(
                                     syncProviderMode = syncProviderMode,
                                     hasValidSafPermission = !safPermissionMissing,
                                     lastSuccessfulSyncWallclock = lastSuccessfulSyncWallclock,
+                                    isPartner = state.isPartner,
                                     onReconnectSafFile = { safActions.openSyncFile() },
+                                    onOpenGoogleDrive = { safActions.openGoogleDriveApp() },
                                     onBack = onBack,
                                     onDisconnect = {
                                         performFullSessionReset(
@@ -1143,7 +1177,6 @@ fun AppContent(
                                     storage = storage,
                                     rustBridge = rustBridge,
                                     syncManager = syncManager,
-                                    googleAuthManager = googleAuthManager,
                                     birthControl = birthControl,
                                     entries = latestEntries,
                                     onBack = onBack,
@@ -1155,8 +1188,89 @@ fun AppContent(
                         }
                     } // Column
                 }
+
+                AnimatedVisibility(
+                    visible = isLogOverlayVisible && !showStepUpPinScreen,
+                    enter = bloomOverlayEnter(),
+                    exit = bloomOverlayExit()
+                ) {
+                    Scaffold(containerColor = MaterialTheme.colorScheme.background) { overlayPadding ->
+                        Box(modifier = Modifier.padding(overlayPadding).fillMaxSize()) {
+                            LogEntryScreen(
+                                initialEntry = cachedLogEntry,
+                                initialEndDate = cachedLogEndDate,
+                                isReadOnly = state.isPartner,
+                                onSave = { startDate, endDate, intensity, notes, sexualRelations, painLevel, symptoms ->
+                                    if (!state.isPartner) {
+                                        cycleTracker.logNewPeriodRange(
+                                            kotlinx.datetime.LocalDate.parse(startDate),
+                                            kotlinx.datetime.LocalDate.parse(endDate),
+                                            intensity, notes, sexualRelations, painLevel, symptoms
+                                        )
+                                    }
+                                    onShowLogScreenChange(false)
+                                    editingEntry = null
+                                    editingEndDate = null
+                                },
+                                onCancel = {
+                                    onShowLogScreenChange(false)
+                                    editingEntry = null
+                                    editingEndDate = null
+                                }
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showStepUpPinScreen,
+                    enter = bloomOverlayEnter(),
+                    exit = bloomOverlayExit()
+                ) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background
+                    ) {
+                        stepUpLockedUntil = storage.getPinLockoutUntil()
+                        stepUpFailedAttempts = storage.getFailedPinAttempts()
+                        val stepUpNow = Clock.System.now().toEpochMilliseconds()
+                        if (stepUpFailedAttempts >= 5 && stepUpNow < stepUpLockedUntil) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    "Too many failed attempts. Please wait 30 seconds.",
+                                    color = Color.Red,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    modifier = Modifier.padding(32.dp)
+                                )
+                            }
+                        } else {
+                            LockScreen(
+                                rustBridge = rustBridge,
+                                storage = storage,
+                                pinHash = storage.getPinHash(),
+                                onUnlocked = {
+                                    stepUpFailedAttempts = 0
+                                    storage.saveFailedPinAttempts(0)
+                                    storage.savePinLockoutUntil(0L)
+                                    showStepUpPinScreen = false
+                                    onScreenChange(Screen.PartnerPermissions)
+                                },
+                                onReset = {
+                                    stepUpFailedAttempts++
+                                    storage.saveFailedPinAttempts(stepUpFailedAttempts)
+                                    if (stepUpFailedAttempts >= 5) {
+                                        stepUpLockedUntil = Clock.System.now().toEpochMilliseconds() + 30_000L
+                                        storage.savePinLockoutUntil(stepUpLockedUntil)
+                                    }
+                                    showStepUpPinScreen = false
+                                }
+                            )
+                        }
+                    }
+                }
             }
         }
+    }
     }
 }
 

@@ -2,6 +2,11 @@
 
 package com.bloom.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,7 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
-import com.bloom.auth.GoogleAuthManager
 import com.bloom.db.CycleEntry
 import com.bloom.ffi.RustBridge
 import com.bloom.tracker.CycleTracker
@@ -52,7 +56,6 @@ fun MainDashboard(
     userId: String,
     isPartnerView: Boolean = false,
     syncManager: SyncManager? = null,
-    googleAuthManager: GoogleAuthManager? = null,
     partnerPerms: PartnerPermissions? = null,
     onSyncComplete: () -> Unit = {},
     queries: com.bloom.db.CycleQueries,
@@ -63,7 +66,7 @@ fun MainDashboard(
     onThemeChange: (String) -> Unit,
     notificationScheduler: com.bloom.notifications.NotificationScheduler? = null,
     isSyncConfigured: Boolean = isPartnerView,
-    syncProviderMode: SyncProviderMode = SyncProviderMode.DRIVE_API
+    syncProviderMode: SyncProviderMode = SyncProviderMode.SAF_FILE
 ) {
     val analysis by produceState(
         initialValue = com.bloom.tracker.CycleAnalysis(28, false),
@@ -208,92 +211,121 @@ fun MainDashboard(
             }
         }
 
-        val isAwaitingPeriod = !isPartnerView && latestCycleStartDate == null && entries.isNotEmpty()
+        val canSeeCyclePhase = !isPartnerView || effectivePartnerPerms.shareCyclePhase
+        val isAwaitingPeriod = canSeeCyclePhase && latestCycleStartDate == null && entries.isNotEmpty()
+        val phaseDisplayKey = when {
+            !canSeeCyclePhase -> "hidden_by_partner"
+            currentPhase == "Loading" -> "loading"
+            currentPhase != "Invalid Date" && currentPhase != "Hidden" -> {
+                "active_${currentPhase}_${if (lastEntryDate == null) 0 else currentDay}_$avgLength"
+            }
+            entries.isEmpty() -> "empty_$isPartnerView"
+            isAwaitingPeriod -> "awaiting_period"
+            else -> "not_shared_$isPartnerView"
+        }
 
         // Cycle Visualizer
-        Box(contentAlignment = Alignment.Center) {
-            if (canShowPhase && currentPhase == "Loading") {
-                Box(
-                    modifier = Modifier.size(240.dp).clip(CircleShape).background(Color(0xFFF3F4F6)).padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(color = periodColor)
+        AnimatedContent(
+            targetState = phaseDisplayKey,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(180)) },
+            label = "DashboardPhaseTransition",
+            contentAlignment = Alignment.Center
+        ) { targetPhaseKey ->
+            when {
+                targetPhaseKey == "loading" -> {
+                    Box(
+                        modifier = Modifier.size(240.dp).clip(CircleShape).background(Color(0xFFF3F4F6)).padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = periodColor)
+                    }
                 }
-            } else if (canShowPhase && currentPhase != "Invalid Date" && currentPhase != "Hidden") {
-                CyclePhaseVisualizer(
-                    phase = currentPhase,
-                    currentDay = if (lastEntryDate == null) 0 else currentDay,
-                    totalDays = avgLength
-                )
-            } else {
-                Box(
-                    modifier = Modifier.size(240.dp).clip(CircleShape).background(Color(0xFFF3F4F6)).padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!canShowPhase) {
-                        Text(
-                            text = "Phase hidden by partner",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.Gray,
-                            textAlign = TextAlign.Center
-                        )
-                    } else if (entries.isEmpty()) {
-                        Text(
-                            text = if (isPartnerView) "Waiting for partner data" else "No cycle logs yet",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.Gray,
-                            textAlign = TextAlign.Center
-                        )
-                    } else if (isAwaitingPeriod) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = AppStrings.get("awaiting_period_title"),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color(0xFF3E3636),
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = AppStrings.get("awaiting_period_subtitle"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.Gray,
-                                textAlign = TextAlign.Center
-                            )
+                targetPhaseKey.startsWith("active_") -> {
+                    CyclePhaseVisualizer(
+                        phase = currentPhase,
+                        currentDay = if (lastEntryDate == null) 0 else currentDay,
+                        totalDays = avgLength
+                    )
+                }
+                else -> {
+                    Box(
+                        modifier = Modifier.size(240.dp).clip(CircleShape).background(Color(0xFFF3F4F6)).padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        when (targetPhaseKey) {
+                            "hidden_by_partner" -> {
+                                Text(
+                                    text = "Phase hidden by partner",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.Gray,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                            "empty_true", "empty_false" -> {
+                                Text(
+                                    text = if (isPartnerView) "Waiting for partner data" else "No cycle logs yet",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.Gray,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                            "awaiting_period" -> {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = AppStrings.get("awaiting_period_title"),
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color(0xFF3E3636),
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = AppStrings.get("awaiting_period_subtitle"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.Gray,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                            else -> {
+                                Text(
+                                    text = if (isPartnerView) "Predictions not shared" else "Phase hidden",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.Gray,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
-                    } else {
-                        Text(
-                            text = if (isPartnerView) "Predictions not shared" else "Phase hidden",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.Gray,
-                            textAlign = TextAlign.Center
-                        )
                     }
                 }
             }
         }
         
+        val countdownMsg = when {
+            canSeeCyclePhase && currentPhase == "Loading" -> "Updating predictions..."
+            canSeeCyclePhase && currentPhase != "Hidden" -> {
+                val daysUntil = avgLength - currentDay
+                if (daysUntil >= 0) "$daysUntil days until next cycle" else "Period late by ${-daysUntil} days"
+            }
+            !canSeeCyclePhase -> "Predictions hidden by partner"
+            entries.isEmpty() -> if (isPartnerView) "Waiting for partner data" else "Log symptoms to view predictions"
+            isAwaitingPeriod -> "Log Flow 1–5 to calculate cycle"
+            else -> "Predictions not shared"
+        }
+
         // Countdown
         Box(modifier = Modifier.padding(top = 16.dp, bottom = 24.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFFF3F4F6)).padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Schedule, contentDescription = null, tint = periodColor, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
-                if (canShowPhase && currentPhase == "Loading") {
-                    Text("Updating predictions...", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
-                } else if (canShowPhase && currentPhase != "Hidden") {
-                    val daysUntil = avgLength - currentDay
-                    val msg = if (daysUntil >= 0) "$daysUntil days until next cycle" else "Period late by ${-daysUntil} days"
-                    Text(msg, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
-                } else {
-                    val msg = when {
-                        !canShowPhase -> "Predictions hidden by partner"
-                        entries.isEmpty() -> if (isPartnerView) "Waiting for partner data" else "Log symptoms to view predictions"
-                        isAwaitingPeriod -> "Log Flow 1–5 to calculate cycle"
-                        else -> "Predictions not shared"
-                    }
+                AnimatedContent(
+                    targetState = countdownMsg,
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(180)) },
+                    label = "DashboardCountdownTransition"
+                ) { msg ->
                     Text(msg, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
                 }
             }

@@ -6,33 +6,49 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
-import com.bloom.auth.GoogleAuthManager
 import com.bloom.storage.SecureStorageManager
-import com.bloom.utils.AppJson
-import io.ktor.client.HttpClient
-import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
-import io.ktor.serialization.kotlinx.json.json
 
-private fun persistSafPermissions(context: Context, uri: Uri, allowReadOnlyFallback: Boolean) {
-    val readWriteResult = runCatching {
-        context.contentResolver.takePersistableUriPermission(
-            uri,
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        )
-    }
-    if (readWriteResult.isFailure && allowReadOnlyFallback) {
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
+internal fun grantPersistableSafPermission(
+    requireWrite: Boolean,
+    takePersistablePermission: (flags: Int) -> Unit
+): Boolean {
+    val rwFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    return try {
+        takePersistablePermission(rwFlags)
+        true
+    } catch (_: SecurityException) {
+        if (requireWrite) return false
+        try {
+            takePersistablePermission(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            true
+        } catch (_: SecurityException) {
+            false
         }
     }
+}
+
+internal fun handleSafPickerResult(
+    uriString: String?,
+    selfPackageName: String,
+    requireWrite: Boolean,
+    setAuthFlowActive: (Boolean) -> Unit,
+    takePersistablePermission: (flags: Int) -> Unit,
+    onUriPersisted: (String) -> Unit
+): String? {
+    setAuthFlowActive(false)
+    val cleanUri = uriString?.trim()
+    if (cleanUri.isNullOrEmpty()) return null
+    val isValidUri = runCatching {
+        validateSafUriSchemeAndAuthority(cleanUri, selfPackageName)
+    }.isSuccess
+    if (!isValidUri) return null
+    if (!grantPersistableSafPermission(requireWrite, takePersistablePermission)) return null
+    onUriPersisted(cleanUri)
+    return cleanUri
 }
 
 private fun checkSafUriPermission(
@@ -63,11 +79,21 @@ actual fun rememberSafDocumentLauncher(
     val createLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
-        currentStorage?.setAuthFlowActive(false)
-        if (uri != null) {
-            persistSafPermissions(context, uri, allowReadOnlyFallback = false)
-            currentOnFileCreated(uri.toString())
-        }
+        handleSafPickerResult(
+            uriString = uri?.toString(),
+            selfPackageName = context.packageName,
+            requireWrite = true,
+            setAuthFlowActive = { currentStorage?.setAuthFlowActive(it) },
+            takePersistablePermission = { flags ->
+                if (uri != null) {
+                    context.contentResolver.takePersistableUriPermission(uri, flags)
+                }
+            },
+            onUriPersisted = { persistedUri ->
+                currentStorage?.saveSafFileUri(persistedUri)
+                currentOnFileCreated(persistedUri)
+            }
+        )
     }
 
     val openDocumentContract = remember {
@@ -87,11 +113,20 @@ actual fun rememberSafDocumentLauncher(
     val openLauncher = rememberLauncherForActivityResult(
         contract = openDocumentContract
     ) { uri ->
-        currentStorage?.setAuthFlowActive(false)
-        if (uri != null) {
-            persistSafPermissions(context, uri, allowReadOnlyFallback = true)
-            currentOnFileOpened(uri.toString())
-        }
+        handleSafPickerResult(
+            uriString = uri?.toString(),
+            selfPackageName = context.packageName,
+            requireWrite = false,
+            setAuthFlowActive = { currentStorage?.setAuthFlowActive(it) },
+            takePersistablePermission = { flags ->
+                if (uri != null) {
+                    context.contentResolver.takePersistableUriPermission(uri, flags)
+                }
+            },
+            onUriPersisted = { persistedUri ->
+                currentOnFileOpened(persistedUri)
+            }
+        )
     }
 
     return remember(context, createLauncher, openLauncher) {
@@ -110,51 +145,26 @@ actual fun rememberSafDocumentLauncher(
             },
             hasValidPermission = { uriString, requireWrite ->
                 checkSafUriPermission(context, uriString, requireWrite)
+            },
+            openGoogleDriveApp = {
+                val intent = context.packageManager
+                    .getLaunchIntentForPackage("com.google.android.apps.docs")
+                    ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                    ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://drive.google.com")).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                runCatching { context.startActivity(intent) }
             }
         )
     }
 }
 
-private class StorageDrivePermissionCache(
-    private val storage: SecureStorageManager
-) : DrivePermissionCache {
-    override fun getPrimarySyncFileId(): String? = storage.getPrimarySyncFileId()
-    override fun getGrantedPartnerEmail(): String? = storage.getGrantedPartnerEmail()
-    override fun saveGrantedPartnerEmail(email: String?) = storage.saveGrantedPartnerEmail(email)
-    override fun getPartnerPermissionId(): String? = storage.getPartnerPermissionId()
-    override fun savePartnerPermissionId(permissionId: String?) = storage.savePartnerPermissionId(permissionId)
-}
-
 @Composable
 actual fun rememberSyncBlobClient(
-    storage: SecureStorageManager,
-    authManager: GoogleAuthManager,
-    providerMode: SyncProviderMode
-): DriveBlobClient {
+    storage: SecureStorageManager
+): SyncBlobClient {
     val context = LocalContext.current
-    val httpClient = remember {
-        HttpClient {
-            install(ContentNegotiation) {
-                json(json = AppJson)
-            }
-        }
-    }
-
-    DisposableEffect(httpClient) {
-        onDispose {
-            runCatching { httpClient.close() }
-        }
-    }
-
-    return remember(context, storage, authManager, providerMode, httpClient) {
-        if (providerMode == SyncProviderMode.SAF_FILE) {
-            SafBlobClient(context.applicationContext) { storage.getSafFileUri() }
-        } else {
-            GoogleDriveManager(
-                authProvider = GoogleAuthDriveProvider(authManager),
-                httpClient = httpClient,
-                permissionCache = StorageDrivePermissionCache(storage)
-            )
-        }
+    return remember(context, storage) {
+        SafBlobClient(context.applicationContext) { storage.getSafFileUri() }
     }
 }

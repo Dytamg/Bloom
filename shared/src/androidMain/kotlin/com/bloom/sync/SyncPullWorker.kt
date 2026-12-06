@@ -6,20 +6,26 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.bloom.storage.SecureStorageManager
 
+internal fun evaluatePullPreconditions(
+    role: SyncRole,
+    targetSyncId: String?,
+    safFileUri: String?,
+    hasSyncKey: Boolean
+): Boolean {
+    val isOwner = when (role) {
+        SyncRole.OWNER -> true
+        SyncRole.PARTNER -> false
+        SyncRole.NONE -> targetSyncId.isNullOrEmpty()
+    }
+    return !isOwner && !safFileUri.isNullOrBlank() && hasSyncKey
+}
+
 class SyncPullWorker(
     appContext: Context,
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
     private val coordinator = SyncWorkerCoordinator(applicationContext, "SyncPullWorker")
-
-    private fun checkOwnerRole(storage: SecureStorageManager): Boolean {
-        return when (storage.getSyncRole()) {
-            SyncRole.OWNER -> true
-            SyncRole.PARTNER -> false
-            SyncRole.NONE -> storage.getUserId() != null && storage.getTargetSyncId().isNullOrEmpty()
-        }
-    }
 
     private fun checkSyncKey(storage: SecureStorageManager): Boolean {
         val syncKey = storage.getSyncSecretKey()
@@ -28,18 +34,13 @@ class SyncPullWorker(
         return hasKey
     }
 
-    private fun checkSafTarget(storage: SecureStorageManager): Boolean {
-        return storage.getSyncProviderMode() == SyncProviderMode.SAF_FILE &&
-            !storage.getSafFileUri().isNullOrBlank()
-    }
-
     private fun hasPullPreconditions(storage: SecureStorageManager): Boolean {
-        val targetSyncId = storage.getTargetSyncId()
-        val isOwner = checkOwnerRole(storage)
-        val hasKey = checkSyncKey(storage)
-        val hasSafTarget = checkSafTarget(storage)
-        val hasValidTarget = hasSafTarget || (!targetSyncId.isNullOrBlank() && targetSyncId != "appDataFolder")
-        return !isOwner && hasValidTarget && hasKey
+        return evaluatePullPreconditions(
+            role = storage.getSyncRole(),
+            targetSyncId = storage.getTargetSyncId(),
+            safFileUri = storage.getSafFileUri(),
+            hasSyncKey = checkSyncKey(storage)
+        )
     }
 
     private fun mapPullOutcome(outcome: SyncManager.PullOutcome): Result {

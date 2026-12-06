@@ -8,9 +8,9 @@ import com.bloom.storage.SecureStorageManager
 import com.bloom.tracker.CycleTracker
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import kotlin.math.round
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 import kotlinx.serialization.encodeToString
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -27,14 +27,14 @@ interface SyncUploadStateStore {
     fun setPendingSyncUpload(pending: Boolean)
 }
 
-interface SyncKeyValueStore : SyncUploadStateStore, DrivePermissionCache {
+interface SyncKeyValueStore : SyncUploadStateStore {
     fun getUserId(): String?
     fun getTargetSyncId(): String?
     fun saveTargetSyncId(id: String)
     fun getPartnerEmail(): String?
     fun getSyncSecretKey(): ByteArray?
     fun saveSyncSecretKey(key: ByteArray)
-    override fun getPrimarySyncFileId(): String?
+    fun getPrimarySyncFileId(): String?
     fun savePrimarySyncFileId(fileId: String?)
     fun getLastSyncTimestamp(): Long
     fun saveLastSyncTimestamp(timestampMs: Long)
@@ -42,16 +42,16 @@ interface SyncKeyValueStore : SyncUploadStateStore, DrivePermissionCache {
     fun getLastSuccessfulSyncWallclock(): Long = 0L
     fun savePartnerPermissionsJson(json: String)
 
-    fun getSyncProviderMode(): SyncProviderMode = SyncProviderMode.DRIVE_API
+    fun getSyncProviderMode(): SyncProviderMode = SyncProviderMode.SAF_FILE
     fun saveSyncProviderMode(mode: SyncProviderMode) {}
     fun getSyncRole(): SyncRole = SyncRole.NONE
     fun saveSyncRole(role: SyncRole) {}
     fun getSafFileUri(): String? = null
     fun saveSafFileUri(uri: String?) {}
-    override fun getGrantedPartnerEmail(): String? = null
-    override fun saveGrantedPartnerEmail(email: String?) {}
-    override fun getPartnerPermissionId(): String? = null
-    override fun savePartnerPermissionId(permissionId: String?) {}
+    fun getGrantedPartnerEmail(): String? = null
+    fun saveGrantedPartnerEmail(email: String?) {}
+    fun getPartnerPermissionId(): String? = null
+    fun savePartnerPermissionId(permissionId: String?) {}
     fun getLastUploadedContentHash(): String? = null
     fun saveLastUploadedContentHash(hash: String?) {}
     fun getLastImportedVersion(): Long = 0L
@@ -116,7 +116,7 @@ interface SyncCryptoBridge {
     fun decryptFromSync(encryptedBase64: String, sharedKeyBase64: String): String
 }
 
-private class RustSyncCryptoBridge(
+internal class RustSyncCryptoBridge(
     private val bridge: RustBridge
 ) : SyncCryptoBridge {
     override fun getPartnerPermissions(): PartnerPermissions = bridge.getPartnerPermissions()
@@ -135,7 +135,7 @@ class SyncManager(
     private val database: BloomDatabase,
     private val rustBridge: SyncCryptoBridge,
     private val storage: SyncKeyValueStore,
-    private val googleDriveManager: DriveBlobClient,
+    private val googleDriveManager: SyncBlobClient,
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val cycleTracker: CycleTracker? = null,
     private val backgroundSyncScheduler: SyncUploadScheduler? = null,
@@ -145,7 +145,7 @@ class SyncManager(
         database: BloomDatabase,
         rustBridge: RustBridge,
         storage: SecureStorageManager,
-        googleDriveManager: DriveBlobClient,
+        googleDriveManager: SyncBlobClient,
         scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
         cycleTracker: CycleTracker? = null,
         backgroundSyncScheduler: SyncUploadScheduler? = null,
@@ -181,7 +181,7 @@ class SyncManager(
     private val queries = database.cycleQueries
     private val uploadMutex = Mutex()
     private val syncAttemptTimestamps = mutableListOf<Long>()
-    private val hasPendingChanges = MutableStateFlow(false)
+    private val hasPendingChanges = MutableStateFlow(storage.hasPendingSyncUpload())
     private var lastOutgoingPayloadVersion: Long = 0L
     private val pendingSyncCoordinator = PendingSyncCoordinator(
         stateStore = storage,
@@ -203,6 +203,14 @@ class SyncManager(
     private val _safAccessLost = MutableStateFlow(false)
     val safAccessLost: StateFlow<Boolean> = _safAccessLost.asStateFlow()
 
+    private val _lastUploadDurationMs = MutableStateFlow<Long?>(null)
+    val lastUploadDurationMs: StateFlow<Long?> = _lastUploadDurationMs.asStateFlow()
+
+    private val _lastPullDurationMs = MutableStateFlow<Long?>(null)
+    val lastPullDurationMs: StateFlow<Long?> = _lastPullDurationMs.asStateFlow()
+
+    internal fun hasPendingChangesForTest(): Boolean = hasPendingChanges.value
+
     private fun recordSuccessfulSyncWallclock(timestampMs: Long = Clock.System.now().toEpochMilliseconds()) {
         storage.saveLastSuccessfulSyncWallclock(timestampMs)
         _lastSuccessfulSyncWallclock.value = timestampMs
@@ -212,7 +220,8 @@ class SyncManager(
         return when (storage.getSyncRole()) {
             SyncRole.OWNER -> true
             SyncRole.PARTNER -> false
-            SyncRole.NONE -> storage.getUserId() != null && storage.getTargetSyncId().isNullOrEmpty()
+            SyncRole.NONE -> storage.getTargetSyncId().isNullOrEmpty() &&
+                (!storage.getUserId().isNullOrEmpty() || !storage.getSafFileUri().isNullOrBlank())
         }
     }
 
@@ -228,11 +237,6 @@ class SyncManager(
 
     private fun sanitizeText(value: String?, maxLen: Int): String? {
         return value?.take(maxLen)?.replace(Regex("<[^>]*>"), "")?.trim()
-    }
-
-    private fun formatBytesAsGb(bytes: Long): String {
-        val tenths = round((bytes.coerceAtLeast(0L) / 1_073_741_824.0) * 10.0).toLong()
-        return "${tenths / 10}.${tenths % 10}"
     }
 
     fun clearSyncStatus() {
@@ -260,7 +264,23 @@ class SyncManager(
         }
     }
 
+    private fun flushPendingChangesOnStartup() {
+        if (!isOwnerMode()) return
+        if (!hasPendingChanges.value && !storage.hasPendingSyncUpload()) return
+        hasPendingChanges.value = true
+        scope.launch {
+            try {
+                prepareAndUploadPayload()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _syncWarning.value = e.message ?: "Sync startup flush failed."
+            }
+        }
+    }
+
     private fun observeChanges() {
+        flushPendingChangesOnStartup()
         val birthControlFlow = queries.getBirthControl().asFlow().mapToOneOrNull(Dispatchers.IO)
         val entriesFlow = queries.selectAllEntries().asFlow().mapToList(Dispatchers.IO)
         val ptFlow = queries.selectAllPregnancyTests().asFlow().mapToList(Dispatchers.IO)
@@ -293,7 +313,8 @@ class SyncManager(
      * Flushes any pending local changes accumulated during the debounce window.
      */
     suspend fun flushPendingChanges(): Boolean {
-        if (!isOwnerMode() || !hasPendingChanges.value) return true
+        if (!isOwnerMode() || (!hasPendingChanges.value && !storage.hasPendingSyncUpload())) return true
+        hasPendingChanges.value = true
         return prepareAndUploadPayload() != null
     }
 
@@ -315,15 +336,16 @@ class SyncManager(
     suspend fun executeBackgroundUpload(): UploadOutcome = withContext(Dispatchers.IO) {
         uploadMutex.withLock {
             val outcome = executeUploadLocked()
-            if (outcome is UploadOutcome.Success) {
-                storage.setPendingSyncUpload(false)
+            when (outcome) {
+                is UploadOutcome.Success -> storage.setPendingSyncUpload(false)
+                is UploadOutcome.RetryableFailure -> if (isOwnerMode()) hasPendingChanges.value = true
+                else -> Unit
             }
             outcome
         }
     }
 
     private fun ensureSafSecretKeyIfNeeded() {
-        if (storage.getSyncProviderMode() != SyncProviderMode.SAF_FILE) return
         if (storage.getSafFileUri().isNullOrBlank()) return
         val existingKey = storage.getSyncSecretKey()
         if (existingKey != null && existingKey.isNotEmpty()) {
@@ -355,7 +377,9 @@ class SyncManager(
                 null
             }
             is UploadOutcome.RetryableFailure -> {
-                pendingSyncCoordinator.markPendingAndSchedule(isOwnerMode())
+                val ownerMode = isOwnerMode()
+                hasPendingChanges.value = ownerMode
+                pendingSyncCoordinator.markPendingAndSchedule(ownerMode)
                 null
             }
         }
@@ -372,16 +396,10 @@ class SyncManager(
         val precheck = validateUploadPreconditions()
         if (precheck != null) return precheck
 
-        val mode = storage.getSyncProviderMode()
-        val partnerEmail = if (mode == SyncProviderMode.DRIVE_API) {
-            storage.getPartnerEmail()?.trim() ?: return UploadOutcome.NoOp
-        } else {
-            null
-        }
         val encryptionKeyBytes = storage.getSyncSecretKey() ?: return UploadOutcome.NoOp
 
         return try {
-            executeUploadWithKey(partnerEmail, encryptionKeyBytes)
+            executeUploadWithKey(encryptionKeyBytes)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -390,28 +408,6 @@ class SyncManager(
     }
 
     private fun validateUploadPreconditions(): UploadOutcome? {
-        if (storage.getSyncProviderMode() == SyncProviderMode.SAF_FILE) {
-            return validateSafUploadPreconditions()
-        }
-        val partnerEmail = storage.getPartnerEmail()?.trim()
-        val encryptionKeyBytes = storage.getSyncSecretKey()
-        val hasPriorSync = !storage.getPrimarySyncFileId().isNullOrBlank() || storage.getLastSyncTimestamp() > 0L
-
-        if (partnerEmail.isNullOrBlank()) {
-            encryptionKeyBytes?.fill(0)
-            handleMissingPartnerEmail(hasPriorSync)
-            return UploadOutcome.NoOp
-        }
-        if (encryptionKeyBytes == null || encryptionKeyBytes.isEmpty()) {
-            encryptionKeyBytes?.fill(0)
-            handleMissingKey(hasPriorSync)
-            return UploadOutcome.NoOp
-        }
-        encryptionKeyBytes.fill(0)
-        return null
-    }
-
-    private fun validateSafUploadPreconditions(): UploadOutcome? {
         val hasPriorSync = storage.getLastSyncTimestamp() > 0L || !storage.getLastUploadedContentHash().isNullOrBlank()
         if (storage.getSafFileUri().isNullOrBlank()) {
             handleMissingSafUri(hasPriorSync)
@@ -436,14 +432,6 @@ class SyncManager(
         }
     }
 
-    private fun handleMissingPartnerEmail(hasPriorSync: Boolean) {
-        if (hasPriorSync) {
-            _syncWarning.value = "Partner email missing after restore or unlink. Please enter your partner's email in Share Sync Code to resume syncing."
-        } else {
-            pendingSyncCoordinator.clearPendingAndCancel()
-        }
-    }
-
     private fun handleMissingKey(hasPriorSync: Boolean) {
         if (hasPriorSync) {
             _syncWarning.value = "Sync secret key missing. Please regenerate a sync code in Share Sync Code to resume syncing."
@@ -463,18 +451,8 @@ class SyncManager(
         return sha256Hex(canonicalJson.encodeToByteArray())
     }
 
-    private fun establishedTargetId(partnerEmail: String?): String? {
-        if (storage.getSyncProviderMode() == SyncProviderMode.SAF_FILE) {
-            return if (!storage.getSafFileUri().isNullOrBlank()) SAF_SYNC_TARGET_ID else null
-        }
-        val fileId = storage.getPrimarySyncFileId()
-        val granted = storage.getGrantedPartnerEmail()?.trim()?.lowercase()
-        val requested = partnerEmail?.trim()?.lowercase()
-        return if (!fileId.isNullOrBlank() && !requested.isNullOrEmpty() && requested == granted) {
-            fileId
-        } else {
-            null
-        }
+    private fun establishedTargetId(): String? {
+        return if (!storage.getSafFileUri().isNullOrBlank()) SAF_SYNC_TARGET_ID else null
     }
 
     private fun handleSkippedUpload(targetId: String, nowMs: Long): UploadOutcome {
@@ -487,55 +465,52 @@ class SyncManager(
         return UploadOutcome.Success(targetId)
     }
 
-    private suspend fun executeUploadWithKey(partnerEmail: String?, encryptionKeyBytes: ByteArray): UploadOutcome {
+    private suspend fun executeUploadWithKey(encryptionKeyBytes: ByteArray): UploadOutcome {
+        val mark = TimeSource.Monotonic.markNow()
         return try {
             val nowMs = Clock.System.now().toEpochMilliseconds()
             val payloadObj = buildSyncPayload(nowMs)
             val canonicalHash = computeCanonicalHash(payloadObj)
-            val existingTarget = establishedTargetId(partnerEmail)
-            if (existingTarget != null && canonicalHash == storage.getLastUploadedContentHash()) {
-                return handleSkippedUpload(existingTarget, nowMs)
-            }
-
-            @OptIn(ExperimentalEncodingApi::class)
-            val encryptionKeyBase64 = Base64.Default.encode(encryptionKeyBytes)
-            val payloadJson = AppJson.encodeToString(payloadObj)
-            val encryptedBase64 = rustBridge.encryptForSync(payloadJson, encryptionKeyBase64)
-            if (encryptedBase64.isEmpty()) return UploadOutcome.PermanentFailure(null)
-
-            val preferredFileId = if (storage.getSyncProviderMode() == SyncProviderMode.SAF_FILE) {
-                SAF_SYNC_TARGET_ID
+            val existingTarget = establishedTargetId()
+            val outcome = if (existingTarget != null && canonicalHash == storage.getLastUploadedContentHash()) {
+                handleSkippedUpload(existingTarget, nowMs)
             } else {
-                storage.getPrimarySyncFileId()
+                performEncryptedUpload(payloadObj, canonicalHash, encryptionKeyBytes)
             }
-            val result = googleDriveManager.pushSyncBlob(
-                encryptedData = encryptedBase64.encodeToByteArray(),
-                preferredFileId = preferredFileId,
-                partnerEmail = partnerEmail,
-                onPreferredFileNotFound = {
-                    storage.savePrimarySyncFileId(null)
-                    storage.saveGrantedPartnerEmail(null)
-                    storage.savePartnerPermissionId(null)
-                }
-            )
-            handleUploadPushResult(result, partnerEmail, canonicalHash)
+            if (outcome is UploadOutcome.Success) {
+                _lastUploadDurationMs.value = mark.elapsedNow().inWholeMilliseconds
+            }
+            outcome
         } finally {
             encryptionKeyBytes.fill(0)
         }
     }
 
+    private suspend fun performEncryptedUpload(
+        payloadObj: SyncPayload,
+        canonicalHash: String,
+        encryptionKeyBytes: ByteArray
+    ): UploadOutcome {
+        @OptIn(ExperimentalEncodingApi::class)
+        val encryptionKeyBase64 = Base64.Default.encode(encryptionKeyBytes)
+        val payloadJson = AppJson.encodeToString(payloadObj)
+        val encryptedBase64 = rustBridge.encryptForSync(payloadJson, encryptionKeyBase64)
+        if (encryptedBase64.isEmpty()) return UploadOutcome.PermanentFailure(null)
+
+        val result = googleDriveManager.pushSyncBlob(
+            encryptedData = encryptedBase64.encodeToByteArray(),
+            preferredFileId = SAF_SYNC_TARGET_ID,
+            partnerEmail = null,
+            onPreferredFileNotFound = null
+        )
+        return handleUploadPushResult(result, canonicalHash)
+    }
+
     private fun handleUploadPushResult(
         result: String?,
-        partnerEmail: String?,
         canonicalHash: String
     ): UploadOutcome {
         return if (result != null) {
-            if (storage.getSyncProviderMode() == SyncProviderMode.DRIVE_API) {
-                storage.savePrimarySyncFileId(result)
-                if (!partnerEmail.isNullOrBlank()) {
-                    storage.saveGrantedPartnerEmail(partnerEmail.trim())
-                }
-            }
             storage.saveLastUploadedContentHash(canonicalHash)
             _syncWarning.value = null
             _syncAuthRequired.value = false
@@ -544,7 +519,7 @@ class SyncManager(
             recordSuccessfulSyncWallclock()
             UploadOutcome.Success(result)
         } else {
-            _syncWarning.value = "Failed to upload sync data."
+            _syncWarning.value = "Failed to write sync file."
             UploadOutcome.RetryableFailure(null)
         }
     }
@@ -624,20 +599,8 @@ class SyncManager(
         return hasIntensity || hasNotes || hasSymptoms || hasPain || hasSexual
     }
 
-    private fun isAuthException(e: Exception): Boolean {
-        val msg = e.message ?: return false
-        return msg.contains("auth", ignoreCase = true) ||
-            msg.contains("token", ignoreCase = true) ||
-            msg.contains("401", ignoreCase = true) ||
-            msg.contains("403", ignoreCase = true)
-    }
-
     private fun mapUploadExceptionToOutcome(e: Exception): UploadOutcome {
         if (e is SafAccessLostException) return handleSafAccessLostUpload()
-        if (e is DriveStorageFullException) return handleStorageFull(e)
-        if (e is DriveAuthRequiredException) return handleDriveAuth(e)
-        if (e is DriveSyncException) return handleDriveSyncUpload(e)
-        if (isAuthException(e)) return handleAuthRequired()
         _syncWarning.value = e.message ?: "Sync upload failed."
         return UploadOutcome.RetryableFailure(e)
     }
@@ -649,32 +612,6 @@ class SyncManager(
         _safAccessLost.value = true
         _syncAuthRequired.value = true
         _syncWarning.value = "Sync file access lost. Please reconnect your sync file."
-        return UploadOutcome.AuthRequired
-    }
-
-    private fun handleStorageFull(e: DriveStorageFullException): UploadOutcome {
-        val usedGB = formatBytesAsGb(e.usedBytes)
-        val limitGB = formatBytesAsGb(e.limitBytes)
-        val msg = "Google Drive storage full ($usedGB GB / $limitGB GB). Sync paused until space is freed."
-        _syncStatusMessage.value = msg
-        _syncWarning.value = msg
-        return UploadOutcome.StorageFull
-    }
-
-    private fun handleDriveAuth(e: DriveAuthRequiredException): UploadOutcome {
-        _syncAuthRequired.value = true
-        _syncWarning.value = e.message ?: "Google Drive authorization required."
-        return UploadOutcome.AuthRequired
-    }
-
-    private fun handleDriveSyncUpload(e: DriveSyncException): UploadOutcome {
-        _syncWarning.value = e.message ?: "Sync upload failed."
-        return if (e.isRetryable) UploadOutcome.RetryableFailure(e) else UploadOutcome.PermanentFailure(e)
-    }
-
-    private fun handleAuthRequired(): UploadOutcome {
-        _syncAuthRequired.value = true
-        _syncWarning.value = "Google Drive authorization required."
         return UploadOutcome.AuthRequired
     }
 
@@ -718,19 +655,28 @@ class SyncManager(
         isOwner: Boolean,
         forceResync: Boolean
     ): PullOutcome {
-        if (storage.getSyncProviderMode() == SyncProviderMode.SAF_FILE && storage.getSafFileUri().isNullOrBlank()) {
+        if (storage.getSafFileUri().isNullOrBlank()) {
             return handleSafAccessLostPull()
         }
+        val mark = TimeSource.Monotonic.markNow()
         return try {
-            val encryptedBase64 = fetchBlobFromDrive(partnerFileId)
+            val encryptedBase64 = if (isOwner) {
+                googleDriveManager.pullSyncBlob()
+            } else {
+                fetchPartnerBlob(partnerFileId)
+            }
             if (encryptedBase64.isNullOrEmpty()) {
-                _syncWarning.value = "No sync data found or failed to download from Google Drive."
+                _syncWarning.value = "No sync data found or failed to read sync file."
                 return PullOutcome.RetryableFailure(null)
             }
             if (encryptedBase64 == "REVOKED") {
                 return handleRevokedBlob(isOwner)
             }
-            processPulledBlob(encryptedBase64, forceResync)
+            val outcome = processPulledBlob(encryptedBase64, forceResync)
+            if (outcome == PullOutcome.Success) {
+                _lastPullDurationMs.value = mark.elapsedNow().inWholeMilliseconds
+            }
+            outcome
         } catch (e: CancellationException) {
             throw e
         } catch (e: StaleSyncPayloadException) {
@@ -741,7 +687,7 @@ class SyncManager(
         }
     }
 
-    private suspend fun fetchBlobFromDrive(partnerFileId: String?): String? {
+    private suspend fun fetchPartnerBlob(partnerFileId: String?): String? {
         return if (!partnerFileId.isNullOrEmpty() && partnerFileId != "appDataFolder") {
             googleDriveManager.downloadPublicSyncBlob(partnerFileId)
         } else {
@@ -754,7 +700,8 @@ class SyncManager(
             wipePartnerStateSilently()
             return PullOutcome.Revoked
         }
-        return PullOutcome.Success
+        _syncWarning.value = "Sync file has been revoked and cannot be restored."
+        return PullOutcome.PermanentFailure(null)
     }
 
     private fun processPulledBlob(encryptedBase64: String, forceResync: Boolean): PullOutcome {
@@ -779,9 +726,6 @@ class SyncManager(
 
     private fun mapPullExceptionToOutcome(e: Exception): PullOutcome {
         if (e is SafAccessLostException) return handleSafAccessLostPull()
-        if (e is DriveAuthRequiredException) return handlePullAuth(e)
-        if (e is DriveSyncException) return handleDriveSyncPull(e)
-        if (isAuthException(e)) return handlePullAuthRequired()
         _syncWarning.value = e.message ?: "Sync refresh failed."
         return PullOutcome.RetryableFailure(e)
     }
@@ -793,23 +737,6 @@ class SyncManager(
         _safAccessLost.value = true
         _syncAuthRequired.value = true
         _syncWarning.value = "Sync file access lost. Please reconnect your sync file."
-        return PullOutcome.AuthRequired
-    }
-
-    private fun handlePullAuth(e: DriveAuthRequiredException): PullOutcome {
-        _syncAuthRequired.value = true
-        _syncWarning.value = e.message ?: "Google Drive authorization required."
-        return PullOutcome.AuthRequired
-    }
-
-    private fun handleDriveSyncPull(e: DriveSyncException): PullOutcome {
-        _syncWarning.value = e.message ?: "Sync refresh failed."
-        return if (e.isRetryable) PullOutcome.RetryableFailure(e) else PullOutcome.PermanentFailure(e)
-    }
-
-    private fun handlePullAuthRequired(): PullOutcome {
-        _syncAuthRequired.value = true
-        _syncWarning.value = "Google Drive authorization required."
         return PullOutcome.AuthRequired
     }
 
@@ -834,28 +761,6 @@ class SyncManager(
         _syncAuthRequired.value = false
         _safAccessLost.value = false
         _syncStatusMessage.value = null
-    }
-
-    suspend fun importEncryptedSyncPayload(
-        encryptedBase64: String,
-        forceResync: Boolean = false
-    ): Boolean = uploadMutex.withLock {
-        withContext(Dispatchers.IO) {
-            val success = try {
-                importEncryptedSyncPayloadInternal(encryptedBase64, forceResync = forceResync)
-            } catch (e: StaleSyncPayloadException) {
-                _syncWarning.value = e.message
-                false
-            }
-            if (success) {
-                _syncWarning.value = null
-                _syncAuthRequired.value = false
-                _safAccessLost.value = false
-                _syncStatusMessage.value = null
-                recordSuccessfulSyncWallclock()
-            }
-            success
-        }
     }
 
     private fun importEncryptedSyncPayloadInternal(
@@ -1061,35 +966,15 @@ class SyncManager(
         uploadMutex.withLock {
             if (!isOwnerMode()) return@withLock false
             try {
-                if (storage.getSyncProviderMode() == SyncProviderMode.SAF_FILE) {
-                    return@withLock revokeAndRegenerateSafLocked()
-                }
-                val deleted = googleDriveManager.deleteSyncBlob()
-                if (!deleted) {
-                    _syncWarning.value = "Failed to delete existing sync file on Google Drive."
-                    return@withLock false
-                }
-
-                clearRevokedOwnerMetadata()
-                storage.savePrimarySyncFileId(null)
-                hasPendingChanges.value = false
-                pendingSyncCoordinator.clearPendingAndCancel()
-
-                rotateSyncSecretKey()
-                clearStatusFlags()
-                return@withLock true
+                revokeAndRegenerateSafLocked()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SafAccessLostException) {
                 handleSafAccessLostUpload()
-                return@withLock false
-            } catch (e: DriveAuthRequiredException) {
-                _syncAuthRequired.value = true
-                _syncWarning.value = e.message ?: "Google Drive authorization required."
-                return@withLock false
+                false
             } catch (e: Exception) {
                 _syncWarning.value = e.message ?: "Failed to revoke sync access."
-                return@withLock false
+                false
             }
         }
     }
@@ -1123,7 +1008,7 @@ class SyncManager(
             clearStatusFlags()
             return true
         }
-        val outcome = executeUploadWithKey(partnerEmail = null, encryptionKeyBytes = newKey)
+        val outcome = executeUploadWithKey(encryptionKeyBytes = newKey)
         return if (outcome is UploadOutcome.Success) {
             clearStatusFlags()
             true

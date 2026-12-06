@@ -1,5 +1,8 @@
 package com.bloom.auth
 
+import com.bloom.sync.SAF_SYNC_TARGET_ID
+import com.bloom.sync.SyncProviderMode
+import com.bloom.sync.SyncRole
 import kotlin.test.*
 
 class SessionManagerTest {
@@ -11,6 +14,10 @@ class SessionManagerTest {
         private var _masterKey: ByteArray? = null
         private var _authFlowActive = false
         var cleared = false
+        var savedSyncSecretKey: ByteArray? = null
+        var savedSafFileUri: String? = null
+        var savedSyncProviderMode: SyncProviderMode? = null
+        var savedSyncRole: SyncRole? = null
 
         override fun getUserId(): String? = _userId
         override fun saveUserId(id: String?) { _userId = id }
@@ -22,9 +29,22 @@ class SessionManagerTest {
         override fun saveMasterKey(key: ByteArray?) { _masterKey = key }
         override fun isAuthFlowActive(): Boolean = _authFlowActive
         override fun setAuthFlowActive(active: Boolean) { _authFlowActive = active }
-        override fun clearAll() { cleared = true; _userId = null; _targetSyncId = null; _pinHash = null; _masterKey = null }
+        override fun clearAll() {
+            cleared = true
+            _userId = null
+            _targetSyncId = null
+            _pinHash = null
+            _masterKey = null
+            savedSyncSecretKey = null
+            savedSafFileUri = null
+            savedSyncProviderMode = null
+            savedSyncRole = null
+        }
         override fun saveDerivationSalt(salt: ByteArray) {}
-        override fun saveSyncSecretKey(key: ByteArray) {}
+        override fun saveSyncSecretKey(key: ByteArray) { savedSyncSecretKey = key.copyOf() }
+        override fun saveSafFileUri(uri: String?) { savedSafFileUri = uri }
+        override fun saveSyncProviderMode(mode: SyncProviderMode) { savedSyncProviderMode = mode }
+        override fun saveSyncRole(role: SyncRole) { savedSyncRole = role }
     }
 
     @Test
@@ -119,5 +139,63 @@ class SessionManagerTest {
         assertTrue(masterKey.all { it == 0.toByte() })
         assertTrue(salt.all { it == 0.toByte() })
         assertTrue(secretKey.all { it == 0.toByte() })
+    }
+
+    @Test
+    fun testCompleteOnboardingWithSecretKeyAndSafUriPersistsSafStateAndJustRestored() {
+        val storage = FakeSecureStorageManager()
+        val sessionManager = SessionManager(
+            lockDatabaseAction = {},
+            sessionStore = storage
+        )
+        val pinHash = ByteArray(32) { 1 }
+        val masterKey = ByteArray(32) { 2 }
+        val salt = ByteArray(16) { 3 }
+        val secretKey = ByteArray(32) { 4 }
+        val expectedKey = secretKey.copyOf()
+        val safUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fbackup.bloom"
+
+        sessionManager.completeOnboarding(
+            userId = "saf_owner",
+            pinHash = pinHash,
+            masterKey = masterKey,
+            salt = salt,
+            isRestore = true,
+            secretKey = secretKey,
+            safUri = safUri
+        )
+
+        assertEquals(SessionState.Unlocked(isPartner = false, justRestored = true), sessionManager.state.value)
+        assertEquals("saf_owner", storage.getUserId())
+        assertEquals(safUri, storage.savedSafFileUri)
+        assertEquals(SyncProviderMode.SAF_FILE, storage.savedSyncProviderMode)
+        assertEquals(SyncRole.OWNER, storage.savedSyncRole)
+        assertNotNull(storage.savedSyncSecretKey)
+        assertContentEquals(expectedKey, storage.savedSyncSecretKey)
+        assertTrue(secretKey.all { it == 0.toByte() }, "Passed secretKey buffer must be zeroed")
+    }
+
+    @Test
+    fun testCompletePartnerOnboardingWithSafTargetSetsPartnerRoleAndSafMode() {
+        val storage = FakeSecureStorageManager()
+        val sessionManager = SessionManager(
+            lockDatabaseAction = {},
+            sessionStore = storage
+        )
+        val pinHash = ByteArray(32) { 1 }
+        val masterKey = ByteArray(32) { 2 }
+        val secretKey = ByteArray(32) { 5 }
+
+        sessionManager.completePartnerOnboarding(
+            targetId = SAF_SYNC_TARGET_ID,
+            pinHash = pinHash,
+            masterKey = masterKey,
+            secretKey = secretKey
+        )
+
+        assertEquals(SessionState.Unlocked(isPartner = true), sessionManager.state.value)
+        assertEquals(SAF_SYNC_TARGET_ID, storage.getTargetSyncId())
+        assertEquals(SyncRole.PARTNER, storage.savedSyncRole)
+        assertEquals(SyncProviderMode.SAF_FILE, storage.savedSyncProviderMode)
     }
 }

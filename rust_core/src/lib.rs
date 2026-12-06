@@ -8,13 +8,13 @@ pub use domain::*;
 pub use jni_bridge::*;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use base64::{Engine as _, engine::general_purpose};
     use std::sync::Mutex;
 
     lazy_static::lazy_static! {
-        static ref TEST_MUTEX: Mutex<()> = Mutex::new(());
+        pub(crate) static ref TEST_MUTEX: Mutex<()> = Mutex::new(());
     }
 
     #[test]

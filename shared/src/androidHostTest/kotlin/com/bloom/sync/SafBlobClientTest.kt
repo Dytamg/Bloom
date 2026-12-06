@@ -1,11 +1,15 @@
 package com.bloom.sync
 
+import android.content.Intent
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class SafBlobClientTest {
 
@@ -95,5 +99,190 @@ class SafBlobClientTest {
             deleteSafUriSafely(null)
         }
         assertEquals(true, result.isSuccess)
+    }
+
+    @Test
+    fun testUploadAndPullPreconditionsWithoutUserId_pureSafMode() {
+        val safUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fsync.bloom"
+        assertEquals(
+            true,
+            evaluateUploadPreconditions(
+                role = SyncRole.OWNER,
+                targetSyncId = null,
+                safFileUri = safUri,
+                hasSyncKey = true,
+                hasPendingUpload = true
+            )
+        )
+        assertEquals(
+            false,
+            evaluateUploadPreconditions(
+                role = SyncRole.PARTNER,
+                targetSyncId = SAF_SYNC_TARGET_ID,
+                safFileUri = safUri,
+                hasSyncKey = true,
+                hasPendingUpload = true
+            )
+        )
+        assertEquals(
+            false,
+            evaluateUploadPreconditions(
+                role = SyncRole.OWNER,
+                targetSyncId = null,
+                safFileUri = null,
+                hasSyncKey = true,
+                hasPendingUpload = true
+            )
+        )
+        assertEquals(
+            true,
+            evaluatePullPreconditions(
+                role = SyncRole.PARTNER,
+                targetSyncId = SAF_SYNC_TARGET_ID,
+                safFileUri = safUri,
+                hasSyncKey = true
+            )
+        )
+        assertEquals(
+            false,
+            evaluatePullPreconditions(
+                role = SyncRole.OWNER,
+                targetSyncId = null,
+                safFileUri = safUri,
+                hasSyncKey = true
+            )
+        )
+    }
+
+    @Test
+    fun testHandleSafPickerResult_ownerCreateDocumentRwSuccessAndClearsAuthFlow() {
+        val externalUri = "content://com.google.android.apps.docs.storage/document/acc%3D1%3Bdoc%3D42"
+        var authFlowActive = true
+        var persistedUri: String? = null
+        var safAccessLost = true
+        val grantedFlags = mutableListOf<Int>()
+
+        val result = handleSafPickerResult(
+            uriString = externalUri,
+            selfPackageName = "com.bloom.android",
+            requireWrite = true,
+            setAuthFlowActive = { authFlowActive = it },
+            takePersistablePermission = { flags -> grantedFlags.add(flags) },
+            onUriPersisted = { uri ->
+                persistedUri = uri
+                safAccessLost = false
+            }
+        )
+
+        assertEquals(externalUri, result)
+        assertFalse(authFlowActive)
+        assertFalse(safAccessLost)
+        assertEquals(externalUri, persistedUri)
+        val expectedRw = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        assertEquals(listOf(expectedRw), grantedFlags)
+    }
+
+    @Test
+    fun testHandleSafPickerResult_ownerRwSecurityExceptionReturnsNullAndDoesNotPersistUri() {
+        val externalUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fsync.bloom"
+        var authFlowActive = true
+        var persistedUri: String? = null
+
+        val result = handleSafPickerResult(
+            uriString = externalUri,
+            selfPackageName = "com.bloom.android",
+            requireWrite = true,
+            setAuthFlowActive = { authFlowActive = it },
+            takePersistablePermission = { _ -> throw SecurityException("Persistable write grant denied") },
+            onUriPersisted = { persistedUri = it }
+        )
+
+        assertNull(result)
+        assertFalse(authFlowActive)
+        assertNull(persistedUri)
+    }
+
+    @Test
+    fun testHandleSafPickerResult_partnerOpenDocumentRwDeniedFallsBackToReadOnly() {
+        val sharedUri = "content://com.google.android.apps.docs.storage/document/shared%3D99"
+        var authFlowActive = true
+        var persistedUri: String? = null
+        val attemptedFlags = mutableListOf<Int>()
+
+        val result = handleSafPickerResult(
+            uriString = sharedUri,
+            selfPackageName = "com.bloom.android",
+            requireWrite = false,
+            setAuthFlowActive = { authFlowActive = it },
+            takePersistablePermission = { flags ->
+                attemptedFlags.add(flags)
+                if ((flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0) {
+                    throw SecurityException("Read-only shared Drive file")
+                }
+            },
+            onUriPersisted = { persistedUri = it }
+        )
+
+        assertEquals(sharedUri, result)
+        assertFalse(authFlowActive)
+        assertEquals(sharedUri, persistedUri)
+        assertEquals(
+            listOf(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            ),
+            attemptedFlags
+        )
+    }
+
+    @Test
+    fun testHandleSafPickerResult_cancelledPickerClearsAuthFlowAndReturnsNull() {
+        var authFlowActive = true
+        var persistedUri: String? = null
+        var permissionRequested = false
+
+        val result = handleSafPickerResult(
+            uriString = null,
+            selfPackageName = "com.bloom.android",
+            requireWrite = true,
+            setAuthFlowActive = { authFlowActive = it },
+            takePersistablePermission = { permissionRequested = true },
+            onUriPersisted = { persistedUri = it }
+        )
+
+        assertNull(result)
+        assertFalse(authFlowActive)
+        assertNull(persistedUri)
+        assertFalse(permissionRequested)
+    }
+
+    @Test
+    fun testHandleSafPickerResult_selfPackageAuthoritySpoofRejected() {
+        val spoofedUris = listOf(
+            "content://com.bloom.android.fileprovider/root/sync.bloom",
+            "content://com.bloom.android/sync.bloom",
+            "file:///data/data/com.bloom.android/files/sync.bloom"
+        )
+        spoofedUris.forEach { spoofed ->
+            var authFlowActive = true
+            var persistedUri: String? = null
+            var permissionRequested = false
+
+            val result = handleSafPickerResult(
+                uriString = spoofed,
+                selfPackageName = "com.bloom.android",
+                requireWrite = false,
+                setAuthFlowActive = { authFlowActive = it },
+                takePersistablePermission = { permissionRequested = true },
+                onUriPersisted = { persistedUri = it }
+            )
+
+            assertNull(result, "Spoofed URI $spoofed must be rejected")
+            assertFalse(authFlowActive)
+            assertNull(persistedUri)
+            assertFalse(permissionRequested)
+        }
+        assertEquals(5 * 1024 * 1024, MAX_SAF_BLOB_BYTES)
+        assertTrue(SecurityException("revoked").let { SafAccessLostException("lost", it).cause is SecurityException })
     }
 }

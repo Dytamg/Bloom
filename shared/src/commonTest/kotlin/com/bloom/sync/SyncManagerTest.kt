@@ -11,33 +11,13 @@ import com.bloom.tracker.CycleTracker
 import com.bloom.ui.PeriodGroup
 import com.bloom.ui.groupPeriodEntries
 import com.bloom.utils.AppJson
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.HttpClientEngineBase
-import io.ktor.client.engine.HttpClientEngineConfig
-import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
-import io.ktor.client.request.HttpRequestData
-import io.ktor.client.request.HttpResponseData
-import io.ktor.http.ContentType
-import io.ktor.http.HttpHeaders
-import io.ktor.http.HttpMethod
-import io.ktor.http.HttpProtocolVersion
-import io.ktor.http.HttpStatusCode
-import io.ktor.http.content.OutgoingContent
-import io.ktor.http.headersOf
-import io.ktor.serialization.kotlinx.json.json
-import io.ktor.util.date.GMTDate
-import io.ktor.utils.io.ByteReadChannel
-import io.ktor.utils.io.toByteArray
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDate
-import kotlin.coroutines.CoroutineContext
 import kotlin.test.*
 
 class SyncManagerTest {
@@ -1015,16 +995,10 @@ class SyncManagerTest {
     }
 
     @Test
-    fun testDriveExceptionContractsAndCycleTrackerResilienceWithCorruptedDates() {
+    fun testSafExceptionContractsAndCycleTrackerResilienceWithCorruptedDates() {
         runBlocking {
-            val retryable = DriveSyncException("Transient 503", isRetryable = true)
-            assertTrue(retryable.isRetryable)
-            val nonRetryable = DriveSyncException("403 Forbidden", isRetryable = false)
-            assertFalse(nonRetryable.isRetryable)
-            val authEx = DriveAuthRequiredException("Auth required")
-            assertEquals("Auth required", authEx.message)
-            val quotaEx = DriveStorageFullException(15L, 15L)
-            assertEquals(15L, quotaEx.usedBytes)
+            val safEx = SafAccessLostException("SAF access lost")
+            assertEquals("SAF access lost", safEx.message)
 
             val db = createInMemoryDb()
             val tracker = CycleTracker(com.bloom.ffi.RustBridge(), db.cycleQueries, this)
@@ -1201,7 +1175,7 @@ class SyncManagerTest {
         private var storedLastSuccessfulSyncWallclock: Long = 0L,
         private var storedPartnerPermissionsJson: String = "",
         private var storedPendingSyncUpload: Boolean = false,
-        private var storedSyncProviderMode: SyncProviderMode = SyncProviderMode.DRIVE_API,
+        private var storedSyncProviderMode: SyncProviderMode = SyncProviderMode.SAF_FILE,
         private var storedSyncRole: SyncRole = SyncRole.NONE,
         private var storedSafFileUri: String? = null,
         private var storedGrantedPartnerEmail: String? = null,
@@ -1240,26 +1214,6 @@ class SyncManagerTest {
         override fun saveLastImportedVersion(version: Long) { storedLastImportedVersion = version }
     }
 
-    private class FakeDriveAuthProvider(
-        private val tokens: ArrayDeque<String?> = ArrayDeque(listOf("valid-token")),
-        override var needsInteractiveReauth: Boolean = false
-    ) : DriveAuthProvider {
-        val clearedTokens = mutableListOf<String>()
-
-        override suspend fun getAccessToken(scopes: List<String>): String? {
-            return if (tokens.size > 1) tokens.removeFirst() else tokens.firstOrNull()
-        }
-
-        override suspend fun clearToken(token: String) {
-            clearedTokens.add(token)
-        }
-
-        override suspend fun invalidateAndRefreshAccessToken(token: String): String? {
-            clearedTokens.add(token)
-            return if (tokens.size > 1) tokens.removeFirst() else tokens.firstOrNull()
-        }
-    }
-
     private class FakeSyncUploadScheduler : SyncUploadScheduler {
         var schedulePendingCount = 0
         var cancelPendingCount = 0
@@ -1292,131 +1246,51 @@ class SyncManagerTest {
         }
     }
 
-    private data class FakeHttpReply(
-        val status: HttpStatusCode,
-        val body: ByteArray = ByteArray(0),
-        val contentType: ContentType = ContentType.Application.Json
-    )
-
-    private class FakeDriveHttpEngine(
-        private val handler: suspend (HttpRequestData, ByteArray) -> FakeHttpReply
-    ) : HttpClientEngineBase("fake-drive") {
-        override val config: HttpClientEngineConfig = HttpClientEngineConfig()
-        override val dispatcher = Dispatchers.Default
-
-        @io.ktor.utils.io.InternalAPI
-        override suspend fun execute(data: HttpRequestData): HttpResponseData {
-            val requestBytes = when (val body = data.body) {
-                is OutgoingContent.ByteArrayContent -> body.bytes()
-                is OutgoingContent.WriteChannelContent -> coroutineScope {
-                    val channel = io.ktor.utils.io.ByteChannel(autoFlush = true)
-                    launch {
-                        try {
-                            body.writeTo(channel)
-                        } finally {
-                            channel.flushAndClose()
-                        }
-                    }
-                    channel.toByteArray()
-                }
-                else -> ByteArray(0)
-            }
-            val reply = handler(data, requestBytes)
-            return HttpResponseData(
-                statusCode = reply.status,
-                requestTime = GMTDate(),
-                headers = headersOf(HttpHeaders.ContentType, reply.contentType.toString()),
-                version = HttpProtocolVersion.HTTP_1_1,
-                body = ByteReadChannel(reply.body),
-                callContext = io.ktor.client.engine.callContext()
-            )
-        }
-    }
-
-    private val activeTestHttpClients = mutableListOf<HttpClient>()
-
-    @AfterTest
-    fun closeTestHttpClients() {
-        activeTestHttpClients.forEach { client ->
-            runCatching { client.close() }
-        }
-        activeTestHttpClients.clear()
-    }
-
-    private fun createMockDriveHttpClient(
-        handler: suspend (HttpRequestData, ByteArray) -> FakeHttpReply
-    ): HttpClient {
-        return HttpClient(FakeDriveHttpEngine(handler)) {
-            install(ContentNegotiation) {
-                json(AppJson)
-            }
-        }.also { activeTestHttpClients.add(it) }
-    }
-
-    private fun createMockDriveClient(
-        authProvider: DriveAuthProvider,
-        retryBaseDelayMs: Long = 1L,
-        httpClient: HttpClient? = null,
-        handler: suspend (HttpRequestData, ByteArray) -> FakeHttpReply
-    ): GoogleDriveManager {
-        val client = httpClient ?: createMockDriveHttpClient(handler)
-        return GoogleDriveManager(
-            authProvider = authProvider,
-            httpClient = client,
-            retryBaseDelayMs = retryBaseDelayMs
-        )
-    }
-
     // =========================================================================
-    // E2E TEST 1: Owner -> GoogleDriveManager -> Partner Pull + Auth/Revoke
+    // E2E TEST 1: Owner -> SAF SyncBlobClient -> Partner Pull + SAF Loss/Revoke
     // =========================================================================
 
     @Test
-    fun testE2E_ownerToDriveToPartner_andAuthHtmlRevokeFlows() {
+    fun testE2E_ownerToSafToPartner_andSafAccessAndRevokeFlows() {
         runBlocking {
             val ownerCrypto = FakeSyncCryptoBridge()
             val partnerCrypto = FakeSyncCryptoBridge()
             val secretKey = ownerCrypto.generateRandomKey()
 
-            // Owner state
             val ownerDb = createInMemoryDb()
             val ownerQueries = ownerDb.cycleQueries
+            val safUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fe2e.bloom"
             val ownerStorage = FakeSyncKeyValueStore(
                 storedUserId = "owner-123",
-                storedPartnerEmail = "partner@example.com",
-                storedSyncSecretKey = secretKey
+                storedSyncSecretKey = secretKey,
+                storedSyncProviderMode = SyncProviderMode.SAF_FILE,
+                storedSyncRole = SyncRole.OWNER,
+                storedSafFileUri = safUri
             )
             val ownerScheduler = FakeSyncUploadScheduler()
-            val ownerAuth = FakeDriveAuthProvider(ArrayDeque(listOf("owner-token")))
 
-            val recordedRequests = mutableListOf<String>()
             var storedBlobBytes: ByteArray? = null
-            var grantedPermissionJson: String? = null
-            val driveFileId = "drive-file-e2e-1"
-
-            val ownerHttpClient = createMockDriveHttpClient { req, body ->
-                val url = req.url.toString()
-                recordedRequests.add("${req.method.value} $url")
-                when {
-                    req.method == HttpMethod.Get && url.startsWith("https://www.googleapis.com/drive/v3/files?") -> {
-                        FakeHttpReply(HttpStatusCode.OK, """{"files":[]}""".encodeToByteArray())
-                    }
-                    req.method == HttpMethod.Post && url == "https://www.googleapis.com/drive/v3/files" -> {
-                        FakeHttpReply(HttpStatusCode.OK, """{"id":"$driveFileId"}""".encodeToByteArray())
-                    }
-                    req.method == HttpMethod.Patch && url.contains("/upload/drive/v3/files/$driveFileId") -> {
-                        storedBlobBytes = body
-                        FakeHttpReply(HttpStatusCode.OK, """{"id":"$driveFileId"}""".encodeToByteArray())
-                    }
-                    req.method == HttpMethod.Post && req.url.encodedPath == "/drive/v3/files/$driveFileId/permissions" -> {
-                        grantedPermissionJson = body.decodeToString()
-                        FakeHttpReply(HttpStatusCode.OK, """{"id":"perm-1"}""".encodeToByteArray())
-                    }
-                    else -> FakeHttpReply(HttpStatusCode.NotFound)
+            var throwSafError = false
+            val safClient = object : SyncBlobClient {
+                override suspend fun pushSyncBlob(
+                    encryptedData: ByteArray,
+                    preferredFileId: String?,
+                    partnerEmail: String?,
+                    onPreferredFileNotFound: (() -> Unit)?
+                ): String? {
+                    if (throwSafError) throw SafAccessLostException("Write revoked")
+                    storedBlobBytes = encryptedData
+                    return SAF_SYNC_TARGET_ID
                 }
+
+                override suspend fun pullSyncBlob(): String? {
+                    if (throwSafError) throw SafAccessLostException("Read revoked")
+                    return storedBlobBytes?.decodeToString()
+                }
+
+                override suspend fun downloadPublicSyncBlob(fileId: String): String? = pullSyncBlob()
+                override suspend fun deleteSyncBlob(): Boolean = true
             }
-            val ownerDrive = GoogleDriveManager(ownerAuth, ownerHttpClient, retryBaseDelayMs = 1L)
-            var partnerHttpClient: HttpClient? = null
 
             val ownerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val partnerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -1425,229 +1299,196 @@ class SyncManagerTest {
                     database = ownerDb,
                     rustBridge = ownerCrypto,
                     storage = ownerStorage,
-                    googleDriveManager = ownerDrive,
+                    googleDriveManager = safClient,
                     scope = ownerScope,
                     backgroundSyncScheduler = ownerScheduler
                 )
 
-            // Owner logs Flow 1-5, 0-flow, BirthControl.reminderTime, PregnancyTest, and Reminders
-            val ownerPerms = PartnerPermissions(
-                shareCyclePhase = true,
-                shareFlowIntensity = true,
-                shareSymptomsMoods = true,
-                shareBirthControl = true,
-                sharePregnancyTests = true,
-                shareSexualActivity = false
-            )
-            ownerCrypto.savePartnerPermissions(ownerPerms)
-            ownerQueries.insertEntry("2024-03-01", 4, "Day 1 flow", "Protected", 3, "Cramps")
-            ownerQueries.insertEntry("2024-03-10", 0, "Headache only", null, 2, "Headaches")
-            ownerQueries.setBirthControlWithReminder("Combined Oral Pill", "08:30", true)
-            ownerQueries.insertPregnancyTest("2024-03-10", "Negative")
-            ownerQueries.insertReminder("Pill", "Daily", "08:30", "2024-03-10", true)
-            ownerQueries.insertReminder("Pregnancy Test", "Monthly", "10:00", "2024-03-15", true)
+                val ownerPerms = PartnerPermissions(
+                    shareCyclePhase = true,
+                    shareFlowIntensity = true,
+                    shareSymptomsMoods = true,
+                    shareBirthControl = true,
+                    sharePregnancyTests = true,
+                    shareSexualActivity = false
+                )
+                ownerCrypto.savePartnerPermissions(ownerPerms)
+                ownerQueries.insertEntry("2024-03-01", 4, "Day 1 flow", "Protected", 3, "Cramps")
+                ownerQueries.insertEntry("2024-03-10", 0, "Headache only", null, 2, "Headaches")
+                ownerQueries.setBirthControlWithReminder("Combined Oral Pill", "08:30", true)
+                ownerQueries.insertPregnancyTest("2024-03-10", "Negative")
+                ownerQueries.insertReminder("Pill", "Daily", "08:30", "2024-03-10", true)
+                ownerQueries.insertReminder("Pregnancy Test", "Monthly", "10:00", "2024-03-15", true)
 
-            val uploadedId = ownerSync.prepareAndUploadPayload()
-            assertEquals(driveFileId, uploadedId)
-            assertEquals(driveFileId, ownerStorage.getPrimarySyncFileId())
-            assertNotNull(storedBlobBytes)
-            assertTrue(recordedRequests.any { it.startsWith("POST https://www.googleapis.com/drive/v3/files") && !it.contains("permissions") })
-            assertTrue(recordedRequests.any { it.startsWith("PATCH https://www.googleapis.com/upload/drive/v3/files/$driveFileId") })
-            assertTrue(recordedRequests.any { it.startsWith("POST https://www.googleapis.com/drive/v3/files/$driveFileId/permissions") })
-            assertTrue(grantedPermissionJson?.contains("\"role\":\"reader\"") == true)
-            assertTrue(grantedPermissionJson?.contains("partner@example.com") == true)
+                val uploadedId = ownerSync.prepareAndUploadPayload()
+                assertEquals(SAF_SYNC_TARGET_ID, uploadedId)
+                assertNotNull(storedBlobBytes)
 
-            // Partner pulls & imports via GoogleDriveManager (with 401 refresh retry first!)
-            val partnerDb = createInMemoryDb()
-            val partnerStorage = FakeSyncKeyValueStore(
-                storedTargetSyncId = driveFileId,
-                storedSyncSecretKey = secretKey
-            )
-            val partnerScheduler = FakeSyncUploadScheduler()
-            val partnerAuth = FakeDriveAuthProvider(ArrayDeque(listOf("stale-token", "fresh-token")))
-            var getAttempts = 0
-            var mode = "NORMAL_WITH_401_RETRY"
+                val partnerDb = createInMemoryDb()
+                val partnerStorage = FakeSyncKeyValueStore(
+                    storedTargetSyncId = SAF_SYNC_TARGET_ID,
+                    storedSyncSecretKey = secretKey,
+                    storedSyncProviderMode = SyncProviderMode.SAF_FILE,
+                    storedSyncRole = SyncRole.PARTNER,
+                    storedSafFileUri = safUri
+                )
+                val partnerScheduler = FakeSyncUploadScheduler()
+                val partnerSync = SyncManager(
+                    database = partnerDb,
+                    rustBridge = partnerCrypto,
+                    storage = partnerStorage,
+                    googleDriveManager = safClient,
+                    scope = partnerScope,
+                    backgroundSyncScheduler = partnerScheduler
+                )
 
-            val pClient = createMockDriveHttpClient { req, _ ->
-                val url = req.url.toString()
-                when (mode) {
-                    "NORMAL_WITH_401_RETRY" -> {
-                        if (url == "https://www.googleapis.com/drive/v3/files/$driveFileId?alt=media") {
-                            getAttempts++
-                            val authHeader = req.headers[HttpHeaders.Authorization]
-                            if (getAttempts == 1 && authHeader == "Bearer stale-token") {
-                                FakeHttpReply(HttpStatusCode.Unauthorized)
-                            } else if (authHeader == "Bearer fresh-token") {
-                                FakeHttpReply(HttpStatusCode.OK, storedBlobBytes!!, ContentType.Application.OctetStream)
-                            } else {
-                                FakeHttpReply(HttpStatusCode.Unauthorized)
-                            }
-                        } else {
-                            FakeHttpReply(HttpStatusCode.NotFound)
-                        }
-                    }
-                    "HTML_LOGIN" -> FakeHttpReply(
-                        HttpStatusCode.OK,
-                        "<html><body>Sign in</body></html>".encodeToByteArray(),
-                        ContentType.Text.Html
-                    )
-                    "REVOKED_403" -> FakeHttpReply(HttpStatusCode.Forbidden)
-                    "REVOKED_404" -> FakeHttpReply(HttpStatusCode.NotFound)
-                    else -> FakeHttpReply(HttpStatusCode.InternalServerError)
-                }
-            }
-            partnerHttpClient = pClient
-            val partnerDrive = GoogleDriveManager(partnerAuth, pClient, retryBaseDelayMs = 1L)
+                val pullOutcome = partnerSync.executeBackgroundPull()
+                assertEquals(SyncManager.PullOutcome.Success, pullOutcome)
 
-            val partnerSync = SyncManager(
-                database = partnerDb,
-                rustBridge = partnerCrypto,
-                storage = partnerStorage,
-                googleDriveManager = partnerDrive,
-                scope = partnerScope,
-                backgroundSyncScheduler = partnerScheduler
-            )
+                val partnerEntries = partnerDb.cycleQueries.selectAllEntries().executeAsList().sortedBy { it.date }
+                assertEquals(2, partnerEntries.size)
+                assertEquals(4, partnerEntries[0].intensity)
+                assertNull(partnerEntries[0].sexualRelations, "shareSexualActivity=false must redact sexualRelations")
+                assertEquals(0, partnerEntries[1].intensity)
+                assertEquals("Headaches", partnerEntries[1].symptoms)
 
-            val pullOutcome = partnerSync.executeBackgroundPull()
-            assertEquals(SyncManager.PullOutcome.Success, pullOutcome)
-            assertEquals(listOf("stale-token"), partnerAuth.clearedTokens)
-            assertEquals(2, getAttempts)
+                val partnerBc = partnerDb.cycleQueries.getBirthControl().executeAsOneOrNull()
+                assertNotNull(partnerBc)
+                assertEquals("Combined Oral Pill", partnerBc.type)
+                assertEquals("08:30", partnerBc.reminderTime)
 
-            val partnerEntries = partnerDb.cycleQueries.selectAllEntries().executeAsList().sortedBy { it.date }
-            assertEquals(2, partnerEntries.size)
-            assertEquals(4, partnerEntries[0].intensity)
-            assertNull(partnerEntries[0].sexualRelations, "shareSexualActivity=false must redact sexualRelations")
-            assertEquals(0, partnerEntries[1].intensity)
-            assertEquals("Headaches", partnerEntries[1].symptoms)
+                val partnerPts = partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList()
+                assertEquals(1, partnerPts.size)
+                assertEquals("Negative", partnerPts[0].result)
 
-            val partnerBc = partnerDb.cycleQueries.getBirthControl().executeAsOneOrNull()
-            assertNotNull(partnerBc)
-            assertEquals("Combined Oral Pill", partnerBc.type)
-            assertEquals("08:30", partnerBc.reminderTime)
+                val partnerReminders = partnerDb.cycleQueries.selectAllReminders().executeAsList()
+                assertEquals(2, partnerReminders.size)
 
-            val partnerPts = partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList()
-            assertEquals(1, partnerPts.size)
-            assertEquals("Negative", partnerPts[0].result)
+                throwSafError = true
+                val lostOutcome = partnerSync.executeBackgroundPull()
+                assertEquals(SyncManager.PullOutcome.AuthRequired, lostOutcome)
+                assertTrue(partnerSync.syncAuthRequired.value)
+                assertTrue(partnerSync.safAccessLost.value)
 
-            val partnerReminders = partnerDb.cycleQueries.selectAllReminders().executeAsList()
-            assertEquals(2, partnerReminders.size)
-
-            // text/html rejection -> syncAuthRequired
-            mode = "HTML_LOGIN"
-            val htmlOutcome = partnerSync.executeBackgroundPull()
-            assertEquals(SyncManager.PullOutcome.AuthRequired, htmlOutcome)
-            assertTrue(partnerSync.syncAuthRequired.value)
-
-            // 403/404 REVOKED -> silent Partner wipe
-            mode = "REVOKED_404"
-            val revokeOutcome = partnerSync.executeBackgroundPull()
-            assertEquals(SyncManager.PullOutcome.Revoked, revokeOutcome)
-            assertTrue(partnerDb.cycleQueries.selectAllEntries().executeAsList().isEmpty())
-            assertTrue(partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().isEmpty())
-            assertTrue(partnerDb.cycleQueries.selectAllReminders().executeAsList().isEmpty())
-            assertNull(partnerDb.cycleQueries.getBirthControl().executeAsOneOrNull())
-            assertEquals("", partnerStorage.getTargetSyncId())
-            assertNull(partnerSync.syncWarning.value)
-            assertFalse(partnerSync.syncAuthRequired.value)
-            assertTrue(partnerScheduler.cancelPartnerPullCount >= 1)
+                throwSafError = false
+                storedBlobBytes = "REVOKED".encodeToByteArray()
+                val revokeOutcome = partnerSync.executeBackgroundPull()
+                assertEquals(SyncManager.PullOutcome.Revoked, revokeOutcome)
+                assertTrue(partnerDb.cycleQueries.selectAllEntries().executeAsList().isEmpty())
+                assertTrue(partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().isEmpty())
+                assertTrue(partnerDb.cycleQueries.selectAllReminders().executeAsList().isEmpty())
+                assertNull(partnerDb.cycleQueries.getBirthControl().executeAsOneOrNull())
+                assertEquals("", partnerStorage.getTargetSyncId())
+                assertNull(partnerSync.syncWarning.value)
+                assertFalse(partnerSync.syncAuthRequired.value)
+                assertTrue(partnerScheduler.cancelPartnerPullCount >= 1)
             } finally {
                 ownerScope.cancel()
                 partnerScope.cancel()
-                ownerHttpClient.close()
-                partnerHttpClient?.close()
             }
         }
     }
 
     // =========================================================================
-    // E2E TEST 2: Wi-Fi & Cellular Connection Transitions (503 -> Recovery)
+    // E2E TEST 2: Transient Storage/Provider Failure -> Recovery
     // =========================================================================
 
     @Test
-    fun testE2E_offline503FailureAndConnectionRecovery() {
+    fun testE2E_transientFailureAndConnectionRecovery() {
         runBlocking {
             val cryptoBridge = FakeSyncCryptoBridge()
             val secretKey = cryptoBridge.generateRandomKey()
 
             val ownerDb = createInMemoryDb()
             ownerDb.cycleQueries.insertEntry("2024-03-02", 3, "Flow", null, 2, "Cramps")
+            val safUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fconn.bloom"
             val ownerStorage = FakeSyncKeyValueStore(
                 storedUserId = "owner-1",
-                storedPartnerEmail = "partner@example.com",
                 storedSyncSecretKey = secretKey,
-                storedPrimarySyncFileId = "file-conn-1"
+                storedSyncProviderMode = SyncProviderMode.SAF_FILE,
+                storedSyncRole = SyncRole.OWNER,
+                storedSafFileUri = safUri
             )
             val ownerScheduler = FakeSyncUploadScheduler()
-            val auth = FakeDriveAuthProvider()
-            var isOnline = false
+            var isAvailable = false
 
-            val ownerHttpClient = createMockDriveHttpClient { req, _ ->
-                if (!isOnline) {
-                    FakeHttpReply(HttpStatusCode.ServiceUnavailable)
-                } else if (req.method == HttpMethod.Patch) {
-                    FakeHttpReply(HttpStatusCode.OK, """{"id":"file-conn-1"}""".encodeToByteArray())
-                } else if (req.method == HttpMethod.Post) {
-                    FakeHttpReply(HttpStatusCode.OK, """{"id":"perm-1"}""".encodeToByteArray())
-                } else {
-                    FakeHttpReply(HttpStatusCode.NotFound)
+            val ownerSaf = object : SyncBlobClient {
+                override suspend fun pushSyncBlob(
+                    encryptedData: ByteArray,
+                    preferredFileId: String?,
+                    partnerEmail: String?,
+                    onPreferredFileNotFound: (() -> Unit)?
+                ): String? {
+                    if (!isAvailable) throw IllegalStateException("Transient storage provider error")
+                    return SAF_SYNC_TARGET_ID
                 }
+                override suspend fun pullSyncBlob(): String? = null
+                override suspend fun downloadPublicSyncBlob(fileId: String): String? = null
+                override suspend fun deleteSyncBlob(): Boolean = true
             }
-            val drive = GoogleDriveManager(auth, ownerHttpClient, retryBaseDelayMs = 1L)
-            var partnerHttpClient: HttpClient? = null
 
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             try {
                 val sync = SyncManager(
-                database = ownerDb,
-                rustBridge = cryptoBridge,
-                storage = ownerStorage,
-                googleDriveManager = drive,
-                scope = scope,
-                backgroundSyncScheduler = ownerScheduler
-            )
+                    database = ownerDb,
+                    rustBridge = cryptoBridge,
+                    storage = ownerStorage,
+                    googleDriveManager = ownerSaf,
+                    scope = scope,
+                    backgroundSyncScheduler = ownerScheduler
+                )
 
-            // Offline/503 failure -> hasPendingSyncUpload = true + schedulePendingUpload()
-            val failedResult = sync.prepareAndUploadPayload()
-            assertNull(failedResult)
-            assertTrue(ownerStorage.hasPendingSyncUpload())
-            assertTrue(ownerScheduler.schedulePendingCount >= 1)
+                val failedResult = sync.prepareAndUploadPayload()
+                assertNull(failedResult)
+                assertTrue(ownerStorage.hasPendingSyncUpload())
+                assertTrue(ownerScheduler.schedulePendingCount >= 1)
 
-            // Connection recovers -> executeBackgroundUpload() succeeds and clears pending flag
-            isOnline = true
-            val bgOutcome = sync.executeBackgroundUpload()
-            assertTrue(bgOutcome is SyncManager.UploadOutcome.Success)
-            assertFalse(ownerStorage.hasPendingSyncUpload())
-            val recoveredId = sync.prepareAndUploadPayload()
-            assertEquals("file-conn-1", recoveredId)
-            assertFalse(ownerStorage.hasPendingSyncUpload())
-            assertTrue(ownerScheduler.cancelPendingCount >= 1)
-            assertNull(sync.syncWarning.value)
+                isAvailable = true
+                val bgOutcome = sync.executeBackgroundUpload()
+                assertTrue(bgOutcome is SyncManager.UploadOutcome.Success)
+                assertFalse(ownerStorage.hasPendingSyncUpload())
+                val recoveredId = sync.prepareAndUploadPayload()
+                assertEquals(SAF_SYNC_TARGET_ID, recoveredId)
+                assertFalse(ownerStorage.hasPendingSyncUpload())
+                assertTrue(ownerScheduler.cancelPendingCount >= 1)
+                assertNull(sync.syncWarning.value)
 
-            // Partner connection transition: 503 -> RetryableFailure -> recovery
-            val partnerDb = createInMemoryDb()
-            val partnerStorage = FakeSyncKeyValueStore(storedTargetSyncId = "file-conn-1", storedSyncSecretKey = secretKey)
-            var partnerOnline = false
-            val pClient = createMockDriveHttpClient { _, _ ->
-                if (!partnerOnline) FakeHttpReply(HttpStatusCode.ServiceUnavailable)
-                else FakeHttpReply(HttpStatusCode.NotFound)
-            }
-            partnerHttpClient = pClient
-            val partnerDrive = GoogleDriveManager(auth, pClient, retryBaseDelayMs = 1L)
-            val partnerSync = SyncManager(
-                database = partnerDb,
-                rustBridge = FakeSyncCryptoBridge(),
-                storage = partnerStorage,
-                googleDriveManager = partnerDrive,
-                scope = scope
-            )
-            val pullFail = partnerSync.executeBackgroundPull()
-            assertTrue(pullFail is SyncManager.PullOutcome.RetryableFailure)
-            partnerOnline = true
-            assertEquals(SyncManager.PullOutcome.Revoked, partnerSync.executeBackgroundPull())
+                val partnerDb = createInMemoryDb()
+                val partnerStorage = FakeSyncKeyValueStore(
+                    storedTargetSyncId = SAF_SYNC_TARGET_ID,
+                    storedSyncSecretKey = secretKey,
+                    storedSyncProviderMode = SyncProviderMode.SAF_FILE,
+                    storedSyncRole = SyncRole.PARTNER,
+                    storedSafFileUri = safUri
+                )
+                var partnerAvailable = false
+                val partnerSaf = object : SyncBlobClient {
+                    override suspend fun pushSyncBlob(
+                        encryptedData: ByteArray,
+                        preferredFileId: String?,
+                        partnerEmail: String?,
+                        onPreferredFileNotFound: (() -> Unit)?
+                    ): String? = null
+                    override suspend fun pullSyncBlob(): String? {
+                        if (!partnerAvailable) throw IllegalStateException("Provider temporarily unavailable")
+                        return "REVOKED"
+                    }
+                    override suspend fun downloadPublicSyncBlob(fileId: String): String? = pullSyncBlob()
+                    override suspend fun deleteSyncBlob(): Boolean = true
+                }
+                val partnerSync = SyncManager(
+                    database = partnerDb,
+                    rustBridge = FakeSyncCryptoBridge(),
+                    storage = partnerStorage,
+                    googleDriveManager = partnerSaf,
+                    scope = scope
+                )
+                val pullFail = partnerSync.executeBackgroundPull()
+                assertTrue(pullFail is SyncManager.PullOutcome.RetryableFailure)
+                partnerAvailable = true
+                assertEquals(SyncManager.PullOutcome.Revoked, partnerSync.executeBackgroundPull())
             } finally {
                 scope.cancel()
-                ownerHttpClient.close()
-                partnerHttpClient?.close()
             }
         }
     }
@@ -1665,33 +1506,41 @@ class SyncManagerTest {
                 storedUserId = "owner-unpaired",
                 storedPartnerEmail = null,
                 storedSyncSecretKey = cryptoBridge.generateRandomKey(),
-                storedPrimarySyncFileId = null,
+                storedSafFileUri = null,
                 storedLastSyncTimestamp = 0L,
                 storedPartnerPermissionsJson = """{"shareCyclePhase":true}"""
             )
             val scheduler = FakeSyncUploadScheduler()
-            val httpClient = createMockDriveHttpClient { _, _ ->
-                fail("Unpaired owner should not make Drive HTTP requests")
+            val safClient = object : SyncBlobClient {
+                override suspend fun pushSyncBlob(
+                    encryptedData: ByteArray,
+                    preferredFileId: String?,
+                    partnerEmail: String?,
+                    onPreferredFileNotFound: (() -> Unit)?
+                ): String? {
+                    fail("Unpaired owner without SAF URI should not push sync blob")
+                }
+                override suspend fun pullSyncBlob(): String? = null
+                override suspend fun downloadPublicSyncBlob(fileId: String): String? = null
+                override suspend fun deleteSyncBlob(): Boolean = true
             }
-            val drive = GoogleDriveManager(FakeDriveAuthProvider(), httpClient, retryBaseDelayMs = 1L)
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             try {
                 val sync = SyncManager(
-                database = db,
-                rustBridge = cryptoBridge,
-                storage = storage,
-                googleDriveManager = drive,
-                scope = scope,
-                backgroundSyncScheduler = scheduler
-            )
+                    database = db,
+                    rustBridge = cryptoBridge,
+                    storage = storage,
+                    googleDriveManager = safClient,
+                    scope = scope,
+                    backgroundSyncScheduler = scheduler
+                )
 
-            val result = sync.prepareAndUploadPayload()
-            assertNull(result)
-            assertNull(sync.syncWarning.value, "Unpaired owner must not emit _syncWarning")
-            assertFalse(storage.hasPendingSyncUpload())
+                val result = sync.prepareAndUploadPayload()
+                assertNull(result)
+                assertNull(sync.syncWarning.value, "Unpaired owner must not emit _syncWarning")
+                assertFalse(storage.hasPendingSyncUpload())
             } finally {
                 scope.cancel()
-                httpClient.close()
             }
         }
     }
@@ -1896,53 +1745,66 @@ class SyncManagerTest {
             ownerCrypto.savePartnerPermissions(ownerPerms)
 
             val ownerDb = createInMemoryDb()
+            val safUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Foffline.bloom"
             val ownerStorage = FakeSyncKeyValueStore(
                 storedUserId = "owner-offline-1",
-                storedPartnerEmail = "partner@example.com",
                 storedSyncSecretKey = secretKey,
-                storedPrimarySyncFileId = sharedFileId
+                storedSyncProviderMode = SyncProviderMode.SAF_FILE,
+                storedSyncRole = SyncRole.OWNER,
+                storedSafFileUri = safUri
             )
             val ownerScheduler = FakeSyncUploadScheduler()
-            val auth = FakeDriveAuthProvider()
 
-            var isAirplaneMode = true
-            var patchUploadCount = 0
+            var isSafUnavailable = true
+            var pushUploadCount = 0
             var latestUploadedBlob: ByteArray? = null
 
-            val ownerHttpClient = createMockDriveHttpClient { req, body ->
-                if (isAirplaneMode) {
-                    throw kotlinx.io.IOException("Airplane mode active: network unreachable")
-                }
-                when {
-                    req.method == HttpMethod.Patch && req.url.toString().contains("/upload/drive/v3/files/$sharedFileId") -> {
-                        patchUploadCount++
-                        latestUploadedBlob = body
-                        FakeHttpReply(HttpStatusCode.OK, """{"id":"$sharedFileId"}""".encodeToByteArray())
+            val ownerSaf = object : SyncBlobClient {
+                override suspend fun pushSyncBlob(
+                    encryptedData: ByteArray,
+                    preferredFileId: String?,
+                    partnerEmail: String?,
+                    onPreferredFileNotFound: (() -> Unit)?
+                ): String? {
+                    if (isSafUnavailable) {
+                        throw IllegalStateException("SAF document provider temporarily unavailable")
                     }
-                    req.method == HttpMethod.Post && req.url.encodedPath.endsWith("/permissions") -> {
-                        FakeHttpReply(HttpStatusCode.OK, """{"id":"perm-ok"}""".encodeToByteArray())
-                    }
-                    else -> FakeHttpReply(HttpStatusCode.NotFound)
+                    pushUploadCount++
+                    latestUploadedBlob = encryptedData
+                    return SAF_SYNC_TARGET_ID
                 }
+
+                override suspend fun pullSyncBlob(): String? = null
+                override suspend fun downloadPublicSyncBlob(fileId: String): String? = null
+                override suspend fun deleteSyncBlob(): Boolean = true
             }
-            val ownerDrive = GoogleDriveManager(auth, ownerHttpClient, retryBaseDelayMs = 1L)
 
             val partnerDb = createInMemoryDb()
             val partnerStorage = FakeSyncKeyValueStore(
-                storedTargetSyncId = sharedFileId,
-                storedSyncSecretKey = secretKey
+                storedTargetSyncId = SAF_SYNC_TARGET_ID,
+                storedSyncSecretKey = secretKey,
+                storedSyncProviderMode = SyncProviderMode.SAF_FILE,
+                storedSyncRole = SyncRole.PARTNER,
+                storedSafFileUri = safUri
             )
-            val partnerHttpClient = createMockDriveHttpClient { req, _ ->
-                if (isAirplaneMode) {
-                    throw kotlinx.io.IOException("Airplane mode active: network unreachable")
+            val partnerSaf = object : SyncBlobClient {
+                override suspend fun pushSyncBlob(
+                    encryptedData: ByteArray,
+                    preferredFileId: String?,
+                    partnerEmail: String?,
+                    onPreferredFileNotFound: (() -> Unit)?
+                ): String? = null
+
+                override suspend fun pullSyncBlob(): String? {
+                    if (isSafUnavailable) {
+                        throw IllegalStateException("SAF document provider temporarily unavailable")
+                    }
+                    return latestUploadedBlob?.decodeToString()
                 }
-                if (req.method == HttpMethod.Get && latestUploadedBlob != null) {
-                    FakeHttpReply(HttpStatusCode.OK, latestUploadedBlob!!, ContentType.Application.OctetStream)
-                } else {
-                    FakeHttpReply(HttpStatusCode.NotFound)
-                }
+
+                override suspend fun downloadPublicSyncBlob(fileId: String): String? = pullSyncBlob()
+                override suspend fun deleteSyncBlob(): Boolean = true
             }
-            val partnerDrive = GoogleDriveManager(auth, partnerHttpClient, retryBaseDelayMs = 1L)
 
             val ownerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val partnerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -1952,7 +1814,7 @@ class SyncManagerTest {
                     database = ownerDb,
                     rustBridge = ownerCrypto,
                     storage = ownerStorage,
-                    googleDriveManager = ownerDrive,
+                    googleDriveManager = ownerSaf,
                     scope = ownerScope,
                     cycleTracker = ownerTracker,
                     backgroundSyncScheduler = ownerScheduler
@@ -1961,11 +1823,11 @@ class SyncManagerTest {
                     database = partnerDb,
                     rustBridge = partnerCrypto,
                     storage = partnerStorage,
-                    googleDriveManager = partnerDrive,
+                    googleDriveManager = partnerSaf,
                     scope = partnerScope
                 )
 
-                // 1. Log multiple cycle entries while in Airplane mode
+                // 1. Log multiple cycle entries while SAF provider is unavailable
                 ownerTracker.logNewPeriod(
                     date = LocalDate.parse("2024-05-01"),
                     intensity = 4,
@@ -1982,25 +1844,25 @@ class SyncManagerTest {
                 )
                 ownerTracker.logSexualRelation(LocalDate.parse("2024-05-04"), "protected")
 
-                // Assert instant local SQLDelight persistence while completely offline
+                // Assert instant local SQLDelight persistence
                 awaitCondition { ownerDb.cycleQueries.selectAllEntries().executeAsList().size == 3 }
                 awaitCondition { ownerTracker.loggedDates.value.size == 2 }
                 assertTrue(ownerTracker.loggedDates.value.contains(LocalDate.parse("2024-05-01")))
                 assertTrue(ownerTracker.loggedDates.value.contains(LocalDate.parse("2024-05-02")))
 
-                // Attempt upload while offline -> fails with IOException, marks pendingSyncUpload = true
+                // Attempt upload while unavailable -> fails with IOException, marks pendingSyncUpload = true
                 val offlineUploadId = ownerSync.prepareAndUploadPayload()
                 assertNull(offlineUploadId)
                 assertTrue(ownerStorage.hasPendingSyncUpload(), "Offline IOException must persist hasPendingSyncUpload == true")
                 assertTrue(ownerScheduler.schedulePendingCount >= 1)
-                assertEquals(0, patchUploadCount)
+                assertEquals(0, pushUploadCount)
 
-                // 2. Restore network -> executeBackgroundUpload() uploads coalesced snapshot of all 3 entries in 1 PATCH
-                isAirplaneMode = false
+                // 2. Restore provider -> executeBackgroundUpload() uploads coalesced snapshot of all 3 entries in 1 push
+                isSafUnavailable = false
                 val recoveryOutcome = ownerSync.executeBackgroundUpload()
                 assertTrue(recoveryOutcome is SyncManager.UploadOutcome.Success)
                 assertFalse(ownerStorage.hasPendingSyncUpload(), "Successful background upload must clear hasPendingSyncUpload")
-                assertEquals(1, patchUploadCount, "All offline mutations must coalesce into a single media upload")
+                assertEquals(1, pushUploadCount, "All offline mutations must coalesce into a single SAF write")
                 assertNotNull(latestUploadedBlob)
 
                 // 3. Partner pulls coalesced blob and receives all 3 entries
@@ -2018,8 +1880,6 @@ class SyncManagerTest {
             } finally {
                 ownerScope.cancel()
                 partnerScope.cancel()
-                ownerHttpClient.close()
-                partnerHttpClient.close()
             }
         }
     }
@@ -2095,25 +1955,29 @@ class SyncManagerTest {
             val crypto = FakeSyncCryptoBridge()
             val storage = FakeSyncKeyValueStore(
                 storedUserId = "owner-rl",
-                storedPartnerEmail = "partner@example.com",
                 storedSyncSecretKey = crypto.generateRandomKey(),
-                storedPrimarySyncFileId = "file-rl"
+                storedSyncProviderMode = SyncProviderMode.SAF_FILE,
+                storedSyncRole = SyncRole.OWNER,
+                storedSafFileUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Frl.bloom"
             )
-            val httpClient = createMockDriveHttpClient { req, _ ->
-                if (req.method == HttpMethod.Patch) {
-                    FakeHttpReply(HttpStatusCode.OK, """{"id":"file-rl"}""".encodeToByteArray())
-                } else {
-                    FakeHttpReply(HttpStatusCode.OK, """{"id":"perm-rl"}""".encodeToByteArray())
-                }
+            val safClient = object : SyncBlobClient {
+                override suspend fun pushSyncBlob(
+                    encryptedData: ByteArray,
+                    preferredFileId: String?,
+                    partnerEmail: String?,
+                    onPreferredFileNotFound: (() -> Unit)?
+                ): String? = SAF_SYNC_TARGET_ID
+                override suspend fun pullSyncBlob(): String? = null
+                override suspend fun downloadPublicSyncBlob(fileId: String): String? = null
+                override suspend fun deleteSyncBlob(): Boolean = true
             }
-            val drive = GoogleDriveManager(FakeDriveAuthProvider(), httpClient, retryBaseDelayMs = 1L)
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             try {
                 val sync = SyncManager(
                     database = db,
                     rustBridge = crypto,
                     storage = storage,
-                    googleDriveManager = drive,
+                    googleDriveManager = safClient,
                     scope = scope
                 )
                 val t0 = kotlin.time.Clock.System.now().toEpochMilliseconds()
@@ -2131,7 +1995,6 @@ class SyncManagerTest {
                 assertTrue(sync.checkRateLimit(t0 + 61_600L), "Rate limit must recover after 60s window")
             } finally {
                 scope.cancel()
-                httpClient.close()
             }
         }
     }
@@ -2147,7 +2010,9 @@ class SyncManagerTest {
             val ownerDb = createInMemoryDb()
             val ownerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val partnerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val partnerHttpMethods = mutableListOf<HttpMethod>()
+            var partnerPushCount = 0
+            var partnerDeleteCount = 0
+            var partnerPullCount = 0
             val crypto = FakeSyncCryptoBridge()
             val secretKey = crypto.generateRandomKey()
 
@@ -2158,17 +2023,28 @@ class SyncManagerTest {
                 ),
                 @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
                 kotlin.io.encoding.Base64.Default.encode(secretKey)
-            ).encodeToByteArray()
+            )
 
-            val partnerHttpClient = createMockDriveHttpClient { req, _ ->
-                partnerHttpMethods.add(req.method)
-                if (req.method == HttpMethod.Get) {
-                    FakeHttpReply(HttpStatusCode.OK, emptyPartnerBlob, ContentType.Application.OctetStream)
-                } else {
-                    FakeHttpReply(HttpStatusCode.Forbidden)
+            val partnerSaf = object : SyncBlobClient {
+                override suspend fun pushSyncBlob(
+                    encryptedData: ByteArray,
+                    preferredFileId: String?,
+                    partnerEmail: String?,
+                    onPreferredFileNotFound: (() -> Unit)?
+                ): String? {
+                    partnerPushCount++
+                    return null
+                }
+                override suspend fun pullSyncBlob(): String? {
+                    partnerPullCount++
+                    return emptyPartnerBlob
+                }
+                override suspend fun downloadPublicSyncBlob(fileId: String): String? = pullSyncBlob()
+                override suspend fun deleteSyncBlob(): Boolean {
+                    partnerDeleteCount++
+                    return false
                 }
             }
-            val partnerDrive = GoogleDriveManager(FakeDriveAuthProvider(), partnerHttpClient, retryBaseDelayMs = 1L)
 
             try {
                 val ownerTracker = CycleTracker(
@@ -2216,19 +2092,20 @@ class SyncManagerTest {
                 assertEquals(3, remainingEntries[0].intensity)
                 assertNull(remainingEntries[0].sexualRelations)
 
-                // 3. Partner SyncManager performs 0 outbound POST/PATCH/DELETE calls even if DB mutates directly
+                // 3. Partner SyncManager performs 0 outbound writes/deletes even if DB mutates directly
                 val partnerStorage = FakeSyncKeyValueStore(
-                    storedUserId = "partner-google-user",
-                    storedTargetSyncId = "shared-owner-file-id",
-                    storedPartnerEmail = "owner@example.com",
-                    storedSyncSecretKey = secretKey
+                    storedTargetSyncId = SAF_SYNC_TARGET_ID,
+                    storedSyncSecretKey = secretKey,
+                    storedSyncProviderMode = SyncProviderMode.SAF_FILE,
+                    storedSyncRole = SyncRole.PARTNER,
+                    storedSafFileUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fpartner.bloom"
                 )
                 val partnerScheduler = FakeSyncUploadScheduler()
                 val partnerSync = SyncManager(
                     database = partnerDb,
                     rustBridge = crypto,
                     storage = partnerStorage,
-                    googleDriveManager = partnerDrive,
+                    googleDriveManager = partnerSaf,
                     scope = partnerScope,
                     cycleTracker = partnerTracker,
                     backgroundSyncScheduler = partnerScheduler
@@ -2243,18 +2120,15 @@ class SyncManagerTest {
                 assertNull(partnerSync.prepareAndUploadPayload(), "Partner prepareAndUploadPayload must return null")
                 assertEquals(SyncManager.UploadOutcome.NoOp, partnerSync.executeBackgroundUpload(), "Partner executeBackgroundUpload must be NoOp")
                 assertTrue(partnerSync.flushPendingChanges())
-                assertFalse(partnerSync.revokeAndRegenerate(), "Partner must not delete or revoke Owner Drive blob")
+                assertFalse(partnerSync.revokeAndRegenerate(), "Partner must not delete or revoke Owner blob")
                 assertTrue(partnerSync.manualRefresh(forceResync = true))
 
-                val outboundMutations = partnerHttpMethods.filter {
-                    it == HttpMethod.Post || it == HttpMethod.Patch || it == HttpMethod.Put || it == HttpMethod.Delete
-                }
-                assertTrue(outboundMutations.isEmpty(), "Partner SyncManager must perform 0 POST/PATCH/PUT/DELETE calls; saw $partnerHttpMethods")
-                assertTrue(partnerHttpMethods.all { it == HttpMethod.Get }, "Partner SyncManager may only issue GET pull requests")
+                assertEquals(0, partnerPushCount, "Partner SyncManager must perform 0 pushSyncBlob calls")
+                assertEquals(0, partnerDeleteCount, "Partner SyncManager must perform 0 deleteSyncBlob calls")
+                assertTrue(partnerPullCount >= 1, "Partner SyncManager may only issue pull requests")
             } finally {
                 ownerScope.cancel()
                 partnerScope.cancel()
-                partnerHttpClient.close()
             }
         }
     }
@@ -2274,15 +2148,14 @@ class SyncManagerTest {
 
             val storage = FakeSyncKeyValueStore(
                 storedUserId = "owner-hash-1",
-                storedPartnerEmail = "partner@example.com",
                 storedSyncSecretKey = secretKey,
-                storedPrimarySyncFileId = "file-hash-1",
-                storedSyncProviderMode = SyncProviderMode.DRIVE_API,
-                storedSyncRole = SyncRole.OWNER
+                storedSyncProviderMode = SyncProviderMode.SAF_FILE,
+                storedSyncRole = SyncRole.OWNER,
+                storedSafFileUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fhash.bloom"
             )
 
             var pushCount = 0
-            val fakeClient = object : DriveBlobClient {
+            val fakeClient = object : SyncBlobClient {
                 override suspend fun pushSyncBlob(
                     encryptedData: ByteArray,
                     preferredFileId: String?,
@@ -2352,7 +2225,7 @@ class SyncManagerTest {
 
             var sharedFileBytes: ByteArray? = null
             var throwSafLost = false
-            val safClient = object : DriveBlobClient {
+            val safClient = object : SyncBlobClient {
                 override suspend fun pushSyncBlob(
                     encryptedData: ByteArray,
                     preferredFileId: String?,
@@ -2438,9 +2311,11 @@ class SyncManagerTest {
             partnerDb.cycleQueries.insertEntry("2024-09-10", 4, "Newer partner entry", null, 2, "Cramps")
 
             val partnerStorage = FakeSyncKeyValueStore(
-                storedTargetSyncId = "file-ver-1",
+                storedTargetSyncId = SAF_SYNC_TARGET_ID,
                 storedSyncSecretKey = secretKey,
+                storedSyncProviderMode = SyncProviderMode.SAF_FILE,
                 storedSyncRole = SyncRole.PARTNER,
+                storedSafFileUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fver.bloom",
                 storedLastImportedVersion = 5000L
             )
 
@@ -2454,7 +2329,7 @@ class SyncManagerTest {
                 keyB64
             )
 
-            val fakeClient = object : DriveBlobClient {
+            val fakeClient = object : SyncBlobClient {
                 override suspend fun pushSyncBlob(
                     encryptedData: ByteArray,
                     preferredFileId: String?,
@@ -2521,7 +2396,7 @@ class SyncManagerTest {
 
             var pushedBytes: ByteArray? = null
             var deleteCalled = false
-            val safClient = object : DriveBlobClient {
+            val safClient = object : SyncBlobClient {
                 override suspend fun pushSyncBlob(
                     encryptedData: ByteArray,
                     preferredFileId: String?,
@@ -2585,7 +2460,7 @@ class SyncManagerTest {
 
             var sharedBlob: ByteArray? = null
             var throwSafLost = false
-            val safClient = object : DriveBlobClient {
+            val safClient = object : SyncBlobClient {
                 override suspend fun pushSyncBlob(
                     encryptedData: ByteArray,
                     preferredFileId: String?,
@@ -2707,7 +2582,7 @@ class SyncManagerTest {
 
             var currentBlob: String = ownerCrypto.encryptForSync(AppJson.encodeToString(SyncPayload.serializer(), v1Payload), keyB64)
             var throwSafLost = false
-            val safClient = object : DriveBlobClient {
+            val safClient = object : SyncBlobClient {
                 override suspend fun pushSyncBlob(
                     encryptedData: ByteArray,
                     preferredFileId: String?,
@@ -2773,6 +2648,157 @@ class SyncManagerTest {
                 assertEquals(2L, partnerStorage.getLastImportedVersion())
             } finally {
                 partnerScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun testOwnerRestore_manualRefreshForceResyncDecryptsAndRestoresEntriesBirthControlAndReminders() {
+        runBlocking {
+            val ownerCrypto = FakeSyncCryptoBridge()
+            val secretKey = ownerCrypto.generateRandomKey()
+            @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+            val keyB64 = kotlin.io.encoding.Base64.Default.encode(secretKey)
+
+            val backupPayload = SyncPayload(
+                lastUpdated = kotlin.time.Clock.System.now().toEpochMilliseconds(),
+                birthControl = SyncBirthControl(type = "Combined Oral Pill", isActive = true, reminderTime = "08:30"),
+                entries = listOf(
+                    SyncEntry("2026-11-10", 4, "Restored day 1", "protected", 3, "Cramps"),
+                    SyncEntry("2026-11-11", 2, "Restored day 2", null, 1, null)
+                ),
+                pregnancyTests = listOf(SyncPregnancyTest("2026-11-12", "Negative")),
+                reminders = listOf(SyncReminder("Pill", "Daily", "08:30", "2026-11-13", true)),
+                permissions = PartnerPermissions(shareCyclePhase = true, shareFlowIntensity = true, shareBirthControl = true),
+                payloadVersion = 42L
+            )
+            val encryptedBackup = ownerCrypto.encryptForSync(
+                AppJson.encodeToString(SyncPayload.serializer(), backupPayload),
+                keyB64
+            )
+
+            var pullCount = 0
+            val safClient = object : SyncBlobClient {
+                override suspend fun pushSyncBlob(
+                    encryptedData: ByteArray,
+                    preferredFileId: String?,
+                    partnerEmail: String?,
+                    onPreferredFileNotFound: (() -> Unit)?
+                ): String? = SAF_SYNC_TARGET_ID
+
+                override suspend fun pullSyncBlob(): String? {
+                    pullCount++
+                    return encryptedBackup
+                }
+
+                override suspend fun downloadPublicSyncBlob(fileId: String): String? {
+                    fail("Owner restore must read via pullSyncBlob(), not downloadPublicSyncBlob()")
+                }
+
+                override suspend fun deleteSyncBlob(): Boolean = true
+            }
+
+            val restoredDb = createInMemoryDb()
+            val ownerStorage = FakeSyncKeyValueStore(
+                storedUserId = "saf_owner",
+                storedSyncSecretKey = secretKey,
+                storedSyncProviderMode = SyncProviderMode.SAF_FILE,
+                storedSyncRole = SyncRole.OWNER,
+                storedSafFileUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fbackup.bloom"
+            )
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val restoreSync = SyncManager(
+                    database = restoredDb,
+                    rustBridge = ownerCrypto,
+                    storage = ownerStorage,
+                    googleDriveManager = safClient,
+                    scope = scope,
+                    changeDebounceMs = 60_000L
+                )
+
+                val restored = restoreSync.manualRefresh(forceResync = true)
+                assertTrue(restored, "Owner restore manualRefresh(forceResync = true) must succeed")
+                assertEquals(1, pullCount)
+                assertNull(restoreSync.syncWarning.value)
+                assertTrue(restoreSync.lastSuccessfulSyncWallclock.value > 0L)
+
+                val entries = restoredDb.cycleQueries.selectAllEntries().executeAsList().sortedBy { it.date }
+                assertEquals(2, entries.size)
+                assertEquals("2026-11-10", entries[0].date)
+                assertEquals("Restored day 1", entries[0].notes)
+                val bc = restoredDb.cycleQueries.getBirthControl().executeAsOneOrNull()
+                assertNotNull(bc)
+                assertEquals("Combined Oral Pill", bc.type)
+                assertEquals("08:30", bc.reminderTime)
+                assertEquals(1, restoredDb.cycleQueries.selectAllPregnancyTests().executeAsList().size)
+                assertEquals(1, restoredDb.cycleQueries.selectAllReminders().executeAsList().size)
+                assertEquals(42L, ownerStorage.getLastImportedVersion())
+            } finally {
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun testOwnerRestore_wrongKeyOrRevokedBlob_doesNotWipeKeysAndReturnsFalse() {
+        runBlocking {
+            val crypto = FakeSyncCryptoBridge()
+            val ownerKey = ByteArray(32) { 9 }
+            val otherKey = ByteArray(32) { 1 }
+            @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+            val otherKeyB64 = kotlin.io.encoding.Base64.Default.encode(otherKey)
+
+            val encryptedWithOtherKey = crypto.encryptForSync(
+                AppJson.encodeToString(
+                    SyncPayload.serializer(),
+                    SyncPayload(lastUpdated = kotlin.time.Clock.System.now().toEpochMilliseconds())
+                ),
+                otherKeyB64
+            )
+            var blobToReturn = encryptedWithOtherKey
+            val safClient = object : SyncBlobClient {
+                override suspend fun pushSyncBlob(
+                    encryptedData: ByteArray,
+                    preferredFileId: String?,
+                    partnerEmail: String?,
+                    onPreferredFileNotFound: (() -> Unit)?
+                ): String? = SAF_SYNC_TARGET_ID
+                override suspend fun pullSyncBlob(): String? = blobToReturn
+                override suspend fun downloadPublicSyncBlob(fileId: String): String? = pullSyncBlob()
+                override suspend fun deleteSyncBlob(): Boolean = true
+            }
+
+            val db = createInMemoryDb()
+            val ownerStorage = FakeSyncKeyValueStore(
+                storedUserId = "saf_owner",
+                storedSyncSecretKey = ownerKey,
+                storedSyncProviderMode = SyncProviderMode.SAF_FILE,
+                storedSyncRole = SyncRole.OWNER,
+                storedSafFileUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fbackup.bloom"
+            )
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val sync = SyncManager(
+                    database = db,
+                    rustBridge = crypto,
+                    storage = ownerStorage,
+                    googleDriveManager = safClient,
+                    scope = scope,
+                    changeDebounceMs = 60_000L
+                )
+
+                assertFalse(sync.manualRefresh(forceResync = true))
+                assertNotNull(sync.syncWarning.value)
+                assertNotNull(ownerStorage.getSyncSecretKey(), "Owner restore failure must NOT wipe syncSecretKey")
+                assertEquals(SyncRole.OWNER, ownerStorage.getSyncRole())
+
+                blobToReturn = "REVOKED"
+                assertFalse(sync.manualRefresh(forceResync = true), "Revoked file must fail Owner restore without wiping keys")
+                assertNotNull(ownerStorage.getSyncSecretKey(), "Revoked file must NOT wipe Owner syncSecretKey")
+                assertEquals(SyncRole.OWNER, ownerStorage.getSyncRole())
+            } finally {
+                scope.cancel()
             }
         }
     }

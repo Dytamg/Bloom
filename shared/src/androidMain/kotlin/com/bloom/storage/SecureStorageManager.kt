@@ -339,8 +339,7 @@ actual class SecureStorageManager(private val context: Context) {
     }
 
     actual fun getSyncProviderMode(): SyncProviderMode {
-        val raw = sharedPreferences.getString("sync_provider_mode", null) ?: return SyncProviderMode.DRIVE_API
-        return runCatching { SyncProviderMode.valueOf(raw) }.getOrDefault(SyncProviderMode.DRIVE_API)
+        return SyncProviderMode.SAF_FILE
     }
 
     actual fun saveSyncRole(role: SyncRole) {

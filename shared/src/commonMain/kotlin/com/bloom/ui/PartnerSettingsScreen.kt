@@ -8,7 +8,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Schedule
@@ -19,31 +18,35 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bloom.sync.PartnerPermissions
 import com.bloom.sync.SyncProviderMode
+import com.bloom.ui.components.DriveMobileDataWalkthroughCard
 import com.bloom.utils.AppStrings
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PartnerSettingsScreen(
     partnerPerms: PartnerPermissions = PartnerPermissions(),
-    syncProviderMode: SyncProviderMode = SyncProviderMode.DRIVE_API,
+    syncProviderMode: SyncProviderMode = SyncProviderMode.SAF_FILE,
     hasValidSafPermission: Boolean = true,
     lastSuccessfulSyncWallclock: Long = 0L,
+    isPartner: Boolean = true,
     onReconnectSafFile: () -> Unit = {},
+    onOpenGoogleDrive: () -> Unit = {},
     onBack: () -> Unit,
     onDisconnect: () -> Unit
 ) {
     val appColors = LocalAppColors.current
     val primaryColor = appColors.primary
     val permissionRows = listOf(
-        "Cycle Phase & Predictions" to partnerPerms.shareCyclePhase,
-        "Flow Intensity" to partnerPerms.shareFlowIntensity,
-        "Symptoms & Moods" to partnerPerms.shareSymptomsMoods,
-        "Sexual Activity" to partnerPerms.shareSexualActivity,
-        "Birth Control" to partnerPerms.shareBirthControl,
-        "Pregnancy Tests" to partnerPerms.sharePregnancyTests
+        AppStrings.get("perm_cycle_phase") to partnerPerms.shareCyclePhase,
+        AppStrings.get("perm_flow_intensity") to partnerPerms.shareFlowIntensity,
+        AppStrings.get("perm_symptoms_moods") to partnerPerms.shareSymptomsMoods,
+        AppStrings.get("perm_sexual_activity") to partnerPerms.shareSexualActivity,
+        AppStrings.get("perm_birth_control") to partnerPerms.shareBirthControl,
+        AppStrings.get("perm_pregnancy_tests") to partnerPerms.sharePregnancyTests
     )
 
     Scaffold(
@@ -52,7 +55,9 @@ fun PartnerSettingsScreen(
                 title = {
                     Text(
                         AppStrings.get("partner_settings_title"),
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 },
                 navigationIcon = {
@@ -97,10 +102,11 @@ fun PartnerSettingsScreen(
             Spacer(Modifier.height(20.dp))
 
             ActiveSyncStatusCard(
-                syncProviderMode = syncProviderMode,
                 lastSuccessfulSyncWallclock = lastSuccessfulSyncWallclock,
                 hasValidSafPermission = hasValidSafPermission,
-                onReconnectSafFile = onReconnectSafFile
+                isPartner = isPartner,
+                onReconnectSafFile = onReconnectSafFile,
+                onOpenGoogleDrive = onOpenGoogleDrive
             )
 
             Spacer(Modifier.height(20.dp))
@@ -135,12 +141,21 @@ fun PartnerSettingsScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(Modifier.width(10.dp))
-                                Text(label, style = MaterialTheme.typography.bodyMedium, color = appColors.textPrimary)
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = appColors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
+                            Spacer(Modifier.width(8.dp))
                             Text(
                                 text = if (granted) AppStrings.get("perm_shared") else AppStrings.get("perm_restricted"),
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (granted) primaryColor else appColors.textSecondary
+                                color = if (granted) primaryColor else appColors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         if (index < permissionRows.lastIndex) {
@@ -166,6 +181,8 @@ fun PartnerSettingsScreen(
                 Text(
                     AppStrings.get("disconnect_logout"),
                     style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center
                 )
             }
@@ -177,14 +194,14 @@ fun PartnerSettingsScreen(
 
 @Composable
 private fun ActiveSyncStatusCard(
-    syncProviderMode: SyncProviderMode,
     lastSuccessfulSyncWallclock: Long,
     hasValidSafPermission: Boolean,
-    onReconnectSafFile: () -> Unit
+    isPartner: Boolean,
+    onReconnectSafFile: () -> Unit,
+    onOpenGoogleDrive: () -> Unit
 ) {
     val appColors = LocalAppColors.current
-    val isSaf = syncProviderMode == SyncProviderMode.SAF_FILE
-    val isWarning = isSaf && !hasValidSafPermission
+    val isWarning = !hasValidSafPermission
     val borderColor = if (isWarning) {
         MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
     } else {
@@ -206,9 +223,12 @@ private fun ActiveSyncStatusCard(
                 Text(
                     text = AppStrings.get("sync_status_card_title"),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = appColors.textPrimary
+                    color = appColors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
                 )
-                SyncModeStatusBadge(syncProviderMode = syncProviderMode)
+                SafSyncModeBadge()
             }
 
             Spacer(Modifier.height(10.dp))
@@ -222,71 +242,75 @@ private fun ActiveSyncStatusCard(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = formatSyncStatusLabel(lastSuccessfulSyncWallclock, syncProviderMode),
+                    text = formatSyncStatusLabel(lastSuccessfulSyncWallclock, SyncProviderMode.SAF_FILE),
                     style = MaterialTheme.typography.bodySmall,
                     color = appColors.textSecondary
                 )
             }
 
-            if (isSaf) {
-                Spacer(Modifier.height(12.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Spacer(Modifier.height(12.dp))
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = if (hasValidSafPermission) Icons.Default.CheckCircle else Icons.Default.Warning,
-                        contentDescription = null,
-                        tint = if (hasValidSafPermission) appColors.secondary else MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (hasValidSafPermission) {
-                            AppStrings.get("saf_connected_title")
-                        } else {
-                            AppStrings.get("saf_needs_reconnect_title")
-                        },
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = appColors.textPrimary
-                    )
-                }
-
-                Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = if (hasValidSafPermission) Icons.Default.CheckCircle else Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = if (hasValidSafPermission) appColors.secondary else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = AppStrings.get("saf_drive_refresh_hint"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = appColors.textSecondary
+                    text = if (hasValidSafPermission) {
+                        AppStrings.get("saf_connected_title")
+                    } else {
+                        AppStrings.get("saf_needs_reconnect_title")
+                    },
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = appColors.textPrimary
                 )
-                Spacer(Modifier.height(12.dp))
-                OutlinedButton(
-                    onClick = onReconnectSafFile,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                ) {
-                    Icon(
-                        Icons.Default.FolderOpen,
-                        contentDescription = null,
-                        tint = appColors.textPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        AppStrings.get("saf_reconnect_file_btn"),
-                        color = appColors.textPrimary,
-                        textAlign = TextAlign.Center
-                    )
-                }
             }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = AppStrings.get("saf_autosync_timing_note"),
+                style = MaterialTheme.typography.bodySmall,
+                color = appColors.textSecondary
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = onReconnectSafFile,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Icon(
+                    Icons.Default.FolderOpen,
+                    contentDescription = null,
+                    tint = appColors.textPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    AppStrings.get("saf_reconnect_file_btn"),
+                    color = appColors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            DriveMobileDataWalkthroughCard(
+                onOpenGoogleDrive = onOpenGoogleDrive,
+                isPartner = isPartner,
+                initiallyExpanded = false
+            )
         }
     }
 }
 
 @Composable
-private fun SyncModeStatusBadge(syncProviderMode: SyncProviderMode) {
-    val appColors = LocalAppColors.current
-    val isSaf = syncProviderMode == SyncProviderMode.SAF_FILE
+private fun SafSyncModeBadge() {
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -297,16 +321,18 @@ private fun SyncModeStatusBadge(syncProviderMode: SyncProviderMode) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = if (isSaf) Icons.Default.FolderOpen else Icons.Default.Cloud,
+                imageVector = Icons.Default.FolderOpen,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.size(15.dp)
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                text = if (isSaf) AppStrings.get("sync_mode_saf") else AppStrings.get("sync_mode_cloud"),
+                text = AppStrings.get("sync_mode_saf"),
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSecondaryContainer
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
