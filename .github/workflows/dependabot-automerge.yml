@@ -9,7 +9,7 @@ permissions:
 jobs:
   dependabot-merge:
     runs-on: ubuntu-latest
-    if: github.actor == 'dependabot[bot]'
+    if: github.actor == 'dependabot[bot]' || github.event.pull_request.user.login == 'dependabot[bot]'
     steps:
       - name: Dependabot metadata
         id: metadata
@@ -18,7 +18,7 @@ jobs:
           github-token: "${{ secrets.GITHUB_TOKEN }}"
 
       - name: Auto-approve patch and minor updates
-        if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
+        if: steps.metadata.outputs['update-type'] == 'version-update:semver-patch' || steps.metadata.outputs['update-type'] == 'version-update:semver-minor'
         run: |
           gh pr review --approve "$PR_URL"
           gh pr merge --auto --squash "$PR_URL"
@@ -27,8 +27,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Label major updates for human review
-        if: steps.metadata.outputs.update-type == 'version-update:semver-major'
+        if: steps.metadata.outputs['update-type'] == 'version-update:semver-major'
         run: |
+          gh label create "needs-human-review" --color "d93f0b" --description "Major dependency update requiring manual review" --force || true
           gh pr edit "$PR_URL" --add-label "needs-human-review"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
