@@ -17,7 +17,7 @@ kotlin {
     }
 
     android {
-        namespace = "com.novarytm.shared"
+        namespace = "com.bloom.shared"
         compileSdk = 36
         minSdk = 24
         
@@ -34,16 +34,7 @@ kotlin {
         }
     }
     
-    listOf(
-        iosX64(),
-        iosArm64(),
-        iosSimulatorArm64()
-    ).forEach {
-        it.binaries.framework {
-            baseName = "shared"
-            isStatic = true
-        }
-    }
+    
 
     sourceSets {
         commonMain.dependencies {
@@ -59,11 +50,7 @@ kotlin {
             // Lifecycle
             implementation("org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose:2.8.0")
             
-            // Networking and Serialization for Drive Sync
-            val ktorVersion = "3.5.0"
-            implementation("io.ktor:ktor-client-core:$ktorVersion")
-            implementation("io.ktor:ktor-client-content-negotiation:$ktorVersion")
-            implementation("io.ktor:ktor-serialization-kotlinx-json:$ktorVersion")
+            // Serialization & Coroutines
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
             implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.8.0")
@@ -81,20 +68,13 @@ kotlin {
             api("androidx.core:core-ktx:1.13.0")
             api("androidx.graphics:graphics-path:1.0.1")
             api("androidx.biometric:biometric:1.1.0")
-            api("androidx.security:security-crypto:1.1.0")
-            implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
-            implementation("io.ktor:ktor-client-android:3.5.0")
             
-            // Google Sign In
-            implementation("com.google.android.gms:play-services-auth:21.0.0")
+            implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
 
             // WorkManager for reliable background sync uploads
             implementation("androidx.work:work-runtime-ktx:2.11.2")
         }
-        iosMain.dependencies {
-            implementation("app.cash.sqldelight:native-driver:2.0.2")
-            implementation("io.ktor:ktor-client-darwin:3.5.0")
-        }
+        
         commonTest.dependencies {
             implementation(kotlin("test"))
         }
@@ -102,8 +82,8 @@ kotlin {
 }
 
 sqldelight {
-    databases.register("NovarytmDatabase") {
-        packageName.set("com.novarytm.db")
+    databases.register("BloomDatabase") {
+        packageName.set("com.bloom.db")
     }
 }
 
@@ -130,13 +110,40 @@ val resolvedNdkHome = System.getenv("ANDROID_NDK_HOME")
     ?: localPropertiesNdkDir
     ?: defaultNdkDir
 
+val cargoBinDir = File(System.getProperty("user.home"), ".cargo/bin").absolutePath
+val rustExecPath = listOf(cargoBinDir, "/usr/bin", System.getenv("PATH") ?: "")
+    .filter { it.isNotBlank() }
+    .joinToString(File.pathSeparator)
+
+tasks.register<Exec>("buildRustHost") {
+    group = "build"
+    description = "Builds Rust core library for host JVM tests"
+
+    inputs.dir(rustProjectDir.dir("src")).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(rustProjectDir.file("Cargo.toml")).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(rustProjectDir.file("Cargo.lock")).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.file(rootProject.file("rust_core/target/debug/${System.mapLibraryName("rust_core")}"))
+
+    environment("PATH", rustExecPath)
+    workingDir(rootProject.file("rust_core"))
+    commandLine("cargo", "build", "--quiet")
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn("buildRustHost")
+    systemProperty("java.library.path", rootProject.file("rust_core/target/debug").absolutePath)
+}
+
 tasks.register<Exec>("buildRustAndroid") {
     group = "build"
     description = "Builds Rust core library for Android targets using cargo-ndk"
 
-    inputs.dir(rustProjectDir).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir(rustProjectDir.dir("src")).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(rustProjectDir.file("Cargo.toml")).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(rustProjectDir.file("Cargo.lock")).withPathSensitivity(PathSensitivity.RELATIVE)
     outputs.dir(jniLibsDir)
 
+    environment("PATH", rustExecPath)
     environment("ANDROID_NDK_HOME", resolvedNdkHome)
     environment("RUSTFLAGS", "-C link-arg=-Wl,-z,max-page-size=16384")
     workingDir(rustProjectDir)
