@@ -144,7 +144,12 @@ val copyComposeAssets = tasks.register<Copy>("copyComposeAssets") {
     into(layout.buildDirectory.dir("generated/composeAssets/composeResources/bloom.shared.generated.resources"))
 }
 
-tasks.matching { it.name.startsWith("generate") && it.name.endsWith("Assets") }.configureEach {
+tasks.matching {
+    it.name != "copyComposeAssets" && (
+        it.name.contains("Lint", ignoreCase = true) ||
+        it.name.contains("Assets", ignoreCase = true)
+    )
+}.configureEach {
     dependsOn(copyComposeAssets)
 }
 

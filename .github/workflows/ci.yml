@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "develop" ]
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "develop" ]
 
 jobs:
   build-and-test:
@@ -23,21 +23,36 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android, i686-linux-android
 
       - name: Install cargo-ndk and cargo-audit
-        run: |
-          cargo install cargo-ndk cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk, cargo-audit
 
       - name: Build Rust libs for 4 ABIs and verify 16KB alignment
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME || env.ANDROID_NDK_HOME }}
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
         run: |
           cd rust_core
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 -o ../shared/src/androidMain/jniLibs build --release
-          for so in ../shared/src/androidMain/jniLibs/*/libbloom_core.so; do
-            if [ -f "$so" ]; then
-              echo "Checking alignment for $so"
-              readelf -l "$so" | grep LOAD
+          count=0
+          for so in ../shared/src/androidMain/jniLibs/*/librust_core.so; do
+            [ -f "$so" ] || continue
+            count=$((count + 1))
+            echo "Checking alignment for $so"
+            load_lines=$(readelf -l -W "$so" | grep LOAD)
+            echo "$load_lines"
+            if ! echo "$load_lines" | grep -q "0x4000"; then
+              echo "ERROR: $so does not contain 0x4000 LOAD alignment"
+              exit 1
             fi
           done
+          if [ "$count" -lt 4 ]; then
+            echo "ERROR: Expected at least 4 librust_core.so files, found $count"
+            exit 1
+          fi
 
       - name: Run Cargo Test & Clippy & Audit
         run: |
@@ -51,6 +66,8 @@ jobs:
           python3 scripts/ub_gate.py --max-crap 10 --max-dup 0.80
 
       - name: Run Gradle Unit Tests and Lint
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME || env.ANDROID_NDK_HOME }}
         run: |
           ./gradlew :shared:allTests :androidApp:lintRelease :androidApp:bundleRelease
 

@@ -34,7 +34,6 @@ iosApp/*.xcworkspace/xcshareddata/SwiftPM/
 
 # Rust-specific
 rust_core/target/
-rust_core/Cargo.lock
 
 # Kotlin Multiplatform
 .kotlin/

@@ -42,13 +42,20 @@ jobs:
       - name: Set up Rust
         if: github.event_name != 'schedule' || steps.check_distance.outputs.commit_count != '0'
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android, i686-linux-android
 
       - name: Install cargo-ndk
         if: github.event_name != 'schedule' || steps.check_distance.outputs.commit_count != '0'
-        run: cargo install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
 
       - name: Build Rust native libs for Android
         if: github.event_name != 'schedule' || steps.check_distance.outputs.commit_count != '0'
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME || env.ANDROID_NDK_HOME }}
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
         run: |
           cd rust_core
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 -o ../shared/src/androidMain/jniLibs build --release
@@ -65,6 +72,8 @@ jobs:
       - name: Build Signed App Bundle
         if: github.event_name != 'schedule' || steps.check_distance.outputs.commit_count != '0'
         env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME || env.ANDROID_NDK_HOME }}
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
           UPLOAD_KEYSTORE_PATH: ${{ github.workspace }}/upload-keystore.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -78,7 +87,7 @@ jobs:
         if: github.event_name != 'schedule' || steps.check_distance.outputs.commit_count != '0'
         uses: r0adkll/upload-google-play@v1
         with:
-          service-account-json-PlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: 'com.bloom.android'
           releaseFiles: androidApp/build/outputs/bundle/release/androidApp-release.aab
           track: 'production'

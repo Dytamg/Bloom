@@ -106,8 +106,17 @@ val defaultNdkDir = File(System.getProperty("user.home"), "Android/Sdk/ndk").let
 } ?: File(System.getProperty("user.home"), "Android/Sdk/ndk-bundle").absolutePath
 
 val resolvedNdkHome = System.getenv("ANDROID_NDK_HOME")
+    ?: System.getenv("ANDROID_NDK_LATEST_HOME")
     ?: project.findProperty("ndk.dir") as? String
     ?: localPropertiesNdkDir
+    ?: (System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT"))
+        ?.let { File(it, "ndk") }
+        ?.takeIf { it.exists() }
+        ?.listFiles()
+        ?.filter { it.isDirectory }
+        ?.sortedByDescending { it.name }
+        ?.firstOrNull()
+        ?.absolutePath
     ?: defaultNdkDir
 
 val cargoBinDir = File(System.getProperty("user.home"), ".cargo/bin").absolutePath
@@ -121,7 +130,9 @@ tasks.register<Exec>("buildRustHost") {
 
     inputs.dir(rustProjectDir.dir("src")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(rustProjectDir.file("Cargo.toml")).withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.file(rustProjectDir.file("Cargo.lock")).withPathSensitivity(PathSensitivity.RELATIVE)
+    if (rustProjectDir.file("Cargo.lock").asFile.exists()) {
+        inputs.file(rustProjectDir.file("Cargo.lock")).withPathSensitivity(PathSensitivity.RELATIVE)
+    }
     outputs.file(rootProject.file("rust_core/target/debug/${System.mapLibraryName("rust_core")}"))
 
     environment("PATH", rustExecPath)
@@ -140,7 +151,9 @@ tasks.register<Exec>("buildRustAndroid") {
 
     inputs.dir(rustProjectDir.dir("src")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(rustProjectDir.file("Cargo.toml")).withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.file(rustProjectDir.file("Cargo.lock")).withPathSensitivity(PathSensitivity.RELATIVE)
+    if (rustProjectDir.file("Cargo.lock").asFile.exists()) {
+        inputs.file(rustProjectDir.file("Cargo.lock")).withPathSensitivity(PathSensitivity.RELATIVE)
+    }
     outputs.dir(jniLibsDir)
 
     environment("PATH", rustExecPath)
@@ -156,4 +169,17 @@ tasks.matching { it.name.startsWith("compile") && it.name.contains("Android") }.
 
 tasks.matching { it.name.contains("JniLibFolders") }.configureEach {
     dependsOn("buildRustAndroid")
+}
+
+tasks.matching {
+    it.name.contains("Lint", ignoreCase = true) && !it.name.contains("LintJar", ignoreCase = true)
+}.configureEach {
+    dependsOn(
+        tasks.matching { t ->
+            t.name.startsWith("generateResourceAccessors") ||
+                t.name.startsWith("generateExpectResourceCollectors") ||
+                t.name.startsWith("generateActualResourceCollectors") ||
+                t.name == "generateComposeResClass"
+        }
+    )
 }

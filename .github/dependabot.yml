@@ -6,27 +6,24 @@ updates:
       interval: "weekly"
     groups:
       patch-and-minor:
-        dependency-type: "all"
         update-types:
-          - "version-update:semver-patch"
-          - "version-update:semver-minor"
+          - "minor"
+          - "patch"
   - package-ecosystem: "cargo"
     directory: "/rust_core"
     schedule:
       interval: "weekly"
     groups:
       patch-and-minor:
-        dependency-type: "all"
         update-types:
-          - "version-update:semver-patch"
-          - "version-update:semver-minor"
+          - "minor"
+          - "patch"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
     groups:
       patch-and-minor:
-        dependency-type: "all"
         update-types:
-          - "version-update:semver-patch"
-          - "version-update:semver-minor"
+          - "minor"
+          - "patch"
