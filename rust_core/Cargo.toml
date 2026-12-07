@@ -8,7 +8,7 @@ crate-type = ["staticlib", "cdylib"]
 
 [dependencies]
 chrono = "0.4.38"
-jni = "0.21"
+jni = "0.22"
 argon2 = "0.6.0"
 password-hash = { version = "0.6", features = ["rand_core"] }
 rand_core = { version = "0.6", features = ["std"] }
