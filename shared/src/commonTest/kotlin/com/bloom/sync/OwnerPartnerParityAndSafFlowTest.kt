@@ -304,6 +304,7 @@ class OwnerPartnerParityAndSafFlowTest {
                     scope = scope,
                     changeDebounceMs = 1_500L
                 )
+                delay(150)
 
                 // Initial SAF upload & telemetry
                 db.cycleQueries.insertEntry("2026-11-01", 3, "Initial log", null, 2, "Cramps")
@@ -441,10 +442,12 @@ class OwnerPartnerParityAndSafFlowTest {
                     scope = ownerScope1,
                     changeDebounceMs = 80L
                 )
+                delay(150)
                 ownerDb.cycleQueries.insertEntry("2026-11-01", 3, null, null, null, null)
                 assertEquals(SAF_SYNC_TARGET_ID, ownerSync1.prepareAndUploadPayload())
                 assertEquals(1, safStore.pushCount)
                 assertFalse(ownerStore.hasPendingSyncUpload())
+                delay(150)
 
                 // 2. Go offline -> edit -> debounce triggers RetryableFailure -> pending flags remain true
                 safStore.failWriteWithIo = true
@@ -935,6 +938,7 @@ class OwnerPartnerParityAndSafFlowTest {
                     changeDebounceMs = 60L,
                     recoveryBlobClient = recoveryBlobClient
                 )
+                delay(150)
 
                 ownerDb.cycleQueries.insertEntry("2026-11-18", 3, "Solo manual backup", null, 2, "Cramps")
                 val result = syncManager.prepareAndUploadPayload()
@@ -943,6 +947,7 @@ class OwnerPartnerParityAndSafFlowTest {
                 assertEquals(0, partnerBlobClient.pushCount)
                 assertFalse(ownerStore.hasPendingSyncUpload())
                 assertNull(syncManager.syncWarning.value)
+                delay(150)
 
                 // Reactive observeChanges() path also uploads to recoveryBlobClient without partner SAF URI
                 ownerDb.cycleQueries.insertEntry("2026-11-19", 2, "Solo reactive backup", null, 1, null)
