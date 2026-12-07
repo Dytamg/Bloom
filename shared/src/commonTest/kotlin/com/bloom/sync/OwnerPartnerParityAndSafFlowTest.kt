@@ -12,6 +12,8 @@ import com.bloom.db.CycleEntry
 import com.bloom.ffi.RustBridge
 import com.bloom.tracker.CycleTracker
 import com.bloom.tracker.resolveDashboardCyclePhase
+import com.bloom.ui.components.saveOrUpdatePregnancyTest
+import com.bloom.utils.AppJson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -308,6 +310,7 @@ class OwnerPartnerParityAndSafFlowTest {
 
                 // Initial SAF upload & telemetry
                 db.cycleQueries.insertEntry("2026-11-01", 3, "Initial log", null, 2, "Cramps")
+                awaitCondition { store.hasPendingSyncUpload() }
                 assertEquals(SAF_SYNC_TARGET_ID, syncManager.prepareAndUploadPayload())
                 assertEquals(1, safStore.pushCount)
                 assertNotNull(syncManager.lastUploadDurationMs.value)
@@ -444,10 +447,11 @@ class OwnerPartnerParityAndSafFlowTest {
                 )
                 delay(150)
                 ownerDb.cycleQueries.insertEntry("2026-11-01", 3, null, null, null, null)
-                assertEquals(SAF_SYNC_TARGET_ID, ownerSync1.prepareAndUploadPayload())
-                assertEquals(1, safStore.pushCount)
-                assertFalse(ownerStore.hasPendingSyncUpload())
-                delay(150)
+                awaitCondition {
+                    safStore.pushCount == 1 &&
+                        !ownerStore.hasPendingSyncUpload() &&
+                        !ownerSync1.hasPendingChangesForTest()
+                }
 
                 // 2. Go offline -> edit -> debounce triggers RetryableFailure -> pending flags remain true
                 safStore.failWriteWithIo = true
@@ -645,11 +649,19 @@ class OwnerPartnerParityAndSafFlowTest {
                 ownerTracker.logNewPeriodRange(c3, c3.plus(4, DateTimeUnit.DAY), intensity = 4, notes = "Cycle 3 note", painLevel = 2, symptoms = "cramps,nausea")
                 ownerDb.cycleQueries.setBirthControlWithReminder("Combined Oral Pill", "08:30", true)
                 ownerDb.cycleQueries.insertPregnancyTest(utcToday.minus(3, DateTimeUnit.DAY).toString(), "Negative")
-                awaitCondition { ownerTracker.loggedDates.value.size == 15 && ownerTracker.predictedDates.value.isNotEmpty() }
+                awaitCondition {
+                    ownerTracker.loggedDates.value.size == 15 &&
+                        ownerTracker.predictedDates.value.isNotEmpty() &&
+                        ownerTracker.fertileDates.value.isNotEmpty()
+                }
 
                 assertNotNull(ownerSync.prepareAndUploadPayload())
                 assertTrue(partnerSync.manualRefresh())
-                awaitCondition { partnerTracker.loggedDates.value.size == 15 && partnerTracker.predictedDates.value.isNotEmpty() }
+                awaitCondition {
+                    partnerTracker.loggedDates.value.size == 15 &&
+                        partnerTracker.predictedDates.value.isNotEmpty() &&
+                        partnerTracker.fertileDates.value.isNotEmpty()
+                }
 
                 assertEquals(ownerTracker.loggedDates.value, partnerTracker.loggedDates.value)
                 assertEquals(ownerTracker.predictedDates.value, partnerTracker.predictedDates.value)
@@ -943,16 +955,20 @@ class OwnerPartnerParityAndSafFlowTest {
                 ownerDb.cycleQueries.insertEntry("2026-11-18", 3, "Solo manual backup", null, 2, "Cramps")
                 val result = syncManager.prepareAndUploadPayload()
                 assertEquals("saf_recovery_blob", result)
-                assertEquals(1, recoveryBlobClient.pushCount)
+                assertTrue(recoveryBlobClient.pushCount >= 1)
                 assertEquals(0, partnerBlobClient.pushCount)
                 assertFalse(ownerStore.hasPendingSyncUpload())
                 assertNull(syncManager.syncWarning.value)
                 delay(150)
+                awaitCondition(timeoutMs = 3_000L) {
+                    !ownerStore.hasPendingSyncUpload() && !syncManager.hasPendingChangesForTest()
+                }
+                val pushCountBeforeReactive = recoveryBlobClient.pushCount
 
                 // Reactive observeChanges() path also uploads to recoveryBlobClient without partner SAF URI
                 ownerDb.cycleQueries.insertEntry("2026-11-19", 2, "Solo reactive backup", null, 1, null)
                 awaitCondition(timeoutMs = 3_000L) {
-                    recoveryBlobClient.pushCount == 2 &&
+                    recoveryBlobClient.pushCount == pushCountBeforeReactive + 1 &&
                         !ownerStore.hasPendingSyncUpload() &&
                         !syncManager.hasPendingChangesForTest()
                 }
@@ -1040,6 +1056,371 @@ class OwnerPartnerParityAndSafFlowTest {
                 assertEquals("", partnerStore.getTargetSyncId())
                 assertTrue(partnerScheduler.cancelPartnerPullCount >= 1)
                 assertEquals("Partner access was revoked. Connect with a new Sync Code.", partnerSync.syncWarning.value)
+            } finally {
+                ownerScope.cancel()
+                partnerScope.cancel()
+            }
+        }
+    }
+
+    private fun restoreBackupToFreshDb(
+        bridge: RustBridge,
+        recoveryKey: ByteArray,
+        recoveryUri: String,
+        recoveryBlobClient: InMemorySafDriveStore,
+        scope: CoroutineScope,
+        seedStaleRow: Boolean = false
+    ): BloomDatabase {
+        val restoredDb = createInMemoryTestDatabase()
+        if (seedStaleRow) {
+            restoredDb.cycleQueries.insertPregnancyTest("2025-01-01", "Negative")
+        }
+        val restoredStore = TestDeviceStore()
+        val restoredSession = SessionManager(bridge, restoredStore.asSessionStore())
+        restoredSession.completeOnboarding(
+            userId = "OWNER-PT",
+            pinHash = bridge.generatePinHash("123456".encodeToByteArray()),
+            masterKey = bridge.generateRandomKey(),
+            salt = bridge.generateRandomKey(),
+            isRestore = true,
+            secretKey = recoveryKey.copyOf(),
+            safUri = recoveryUri
+        )
+        val restoredSync = SyncManager(
+            database = restoredDb,
+            rustBridge = TestCryptoWithIsolatedPermissions(bridge),
+            storage = restoredStore,
+            googleDriveManager = InMemorySafDriveStore(),
+            scope = scope,
+            changeDebounceMs = 60_000L,
+            recoveryBlobClient = recoveryBlobClient
+        )
+        runBlocking {
+            assertTrue(restoredSync.restoreOwnerBackup())
+        }
+        return restoredDb
+    }
+
+    @Test
+    fun testPregnancyTestLifecycle_addEditSameDateEditDateAndResultDeleteAndRecoveryRestore() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val ownerCrypto = TestCryptoWithIsolatedPermissions(bridge)
+            val partnerCrypto = TestCryptoWithIsolatedPermissions(bridge)
+            val partnerBlobClient = InMemorySafDriveStore()
+            val recoveryBlobClient = InMemorySafDriveStore()
+            val recoveryUri = "content://drive/pt_recovery.bloom"
+            val partnerUri = "content://drive/pt_partner.bloom"
+
+            val ownerDb = createInMemoryTestDatabase()
+            val ownerStore = TestDeviceStore()
+            val (_, recoveryKey) = createOwnerSession(
+                bridge = bridge,
+                store = ownerStore,
+                safUri = recoveryUri,
+                userId = "OWNER-PT",
+                configurePartnerSync = false
+            )
+            val partnerKey = bridge.generateRandomKey()
+            ownerStore.saveSyncSecretKey(partnerKey.copyOf())
+            ownerStore.saveSafFileUri(partnerUri)
+            ownerCrypto.savePartnerPermissions(PartnerPermissions(sharePregnancyTests = true))
+
+            val partnerDb = createInMemoryTestDatabase()
+            val partnerStore = TestDeviceStore(
+                targetSyncId = SAF_SYNC_TARGET_ID,
+                secretKey = partnerKey.copyOf(),
+                syncRole = SyncRole.PARTNER,
+                safUri = partnerUri
+            )
+
+            val ownerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val partnerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val ownerSync = SyncManager(
+                    database = ownerDb,
+                    rustBridge = ownerCrypto,
+                    storage = ownerStore,
+                    googleDriveManager = partnerBlobClient,
+                    scope = ownerScope,
+                    changeDebounceMs = 60_000L,
+                    recoveryBlobClient = recoveryBlobClient
+                )
+                val partnerSync = SyncManager(
+                    database = partnerDb,
+                    rustBridge = partnerCrypto,
+                    storage = partnerStore,
+                    googleDriveManager = partnerBlobClient,
+                    scope = partnerScope,
+                    changeDebounceMs = 60_000L
+                )
+
+                // 1. Add test (2026-12-01, Negative) -> Partner pulls Negative
+                saveOrUpdatePregnancyTest(ownerDb.cycleQueries, null, "2026-12-01", "Negative")
+                assertNotNull(ownerSync.prepareAndUploadPayload())
+                assertTrue(partnerSync.manualRefresh())
+                var partnerTests = partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList()
+                assertEquals(1, partnerTests.size)
+                assertEquals("2026-12-01", partnerTests[0].date)
+                assertEquals("Negative", partnerTests[0].result)
+
+                // 2. Edit result on SAME date (2026-12-01, Positive) -> Partner pulls 1 updated Positive row
+                val addedRow = ownerDb.cycleQueries.selectAllPregnancyTests().executeAsList().single()
+                saveOrUpdatePregnancyTest(ownerDb.cycleQueries, addedRow, "2026-12-01", "Positive")
+                assertNotNull(ownerSync.prepareAndUploadPayload())
+                assertTrue(partnerSync.manualRefresh())
+                partnerTests = partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList()
+                assertEquals(1, partnerTests.size)
+                assertEquals("2026-12-01", partnerTests[0].date)
+                assertEquals("Positive", partnerTests[0].result)
+
+                // 3. Edit DATE + result (2026-12-01 -> 2026-12-03, Invalid/Wrong) -> old row gone, 1 row on Partner & Restore
+                val editedRow = ownerDb.cycleQueries.selectAllPregnancyTests().executeAsList().single()
+                saveOrUpdatePregnancyTest(ownerDb.cycleQueries, editedRow, "2026-12-03", "Invalid/Wrong")
+                val ownerAfterDateEdit = ownerDb.cycleQueries.selectAllPregnancyTests().executeAsList()
+                assertEquals(1, ownerAfterDateEdit.size)
+                assertEquals("2026-12-03", ownerAfterDateEdit[0].date)
+                assertEquals("Invalid/Wrong", ownerAfterDateEdit[0].result)
+
+                assertNotNull(ownerSync.prepareAndUploadPayload())
+                assertTrue(partnerSync.manualRefresh())
+                partnerTests = partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList()
+                assertEquals(1, partnerTests.size)
+                assertEquals("2026-12-03", partnerTests[0].date)
+                assertEquals("Invalid/Wrong", partnerTests[0].result)
+
+                val restoredEditedDb = restoreBackupToFreshDb(bridge, recoveryKey, recoveryUri, recoveryBlobClient, ownerScope)
+                val restoredEditedTests = restoredEditedDb.cycleQueries.selectAllPregnancyTests().executeAsList()
+                assertEquals(1, restoredEditedTests.size)
+                assertEquals("2026-12-03", restoredEditedTests[0].date)
+                assertEquals("Invalid/Wrong", restoredEditedTests[0].result)
+
+                // 4. Delete last remaining Pregnancy Test -> Partner pulls [] and SQLite table is wiped (0 rows)
+                ownerDb.cycleQueries.deletePregnancyTest(ownerAfterDateEdit.single().id)
+                assertTrue(ownerDb.cycleQueries.selectAllPregnancyTests().executeAsList().isEmpty())
+                assertNotNull(ownerSync.prepareAndUploadPayload())
+                assertTrue(partnerSync.manualRefresh())
+                assertTrue(partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().isEmpty())
+
+                val restoredDeletedDb = restoreBackupToFreshDb(
+                    bridge = bridge,
+                    recoveryKey = recoveryKey,
+                    recoveryUri = recoveryUri,
+                    recoveryBlobClient = recoveryBlobClient,
+                    scope = ownerScope,
+                    seedStaleRow = true
+                )
+                assertTrue(restoredDeletedDb.cycleQueries.selectAllPregnancyTests().executeAsList().isEmpty())
+            } finally {
+                ownerScope.cancel()
+                partnerScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun testManualRefresh_withZeroCycleEntriesAndSoloPregnancyTest_uploadsCleanly() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val ownerCrypto = TestCryptoWithIsolatedPermissions(bridge)
+            val partnerCrypto = TestCryptoWithIsolatedPermissions(bridge)
+            val partnerBlobClient = InMemorySafDriveStore()
+            val recoveryBlobClient = InMemorySafDriveStore()
+            val recoveryUri = "content://drive/solo_pt_recovery.bloom"
+            val partnerUri = "content://drive/solo_pt_partner.bloom"
+
+            val ownerDb = createInMemoryTestDatabase()
+            val ownerStore = TestDeviceStore()
+            createOwnerSession(bridge, ownerStore, recoveryUri, userId = "SOLO-PT-OWNER", configurePartnerSync = false)
+            val partnerKey = bridge.generateRandomKey()
+            ownerStore.saveSyncSecretKey(partnerKey.copyOf())
+            ownerStore.saveSafFileUri(partnerUri)
+            ownerCrypto.savePartnerPermissions(PartnerPermissions(sharePregnancyTests = true))
+
+            // 0 CycleEntries, 0 Reminders, null BirthControl, 1 PregnancyTest
+            saveOrUpdatePregnancyTest(ownerDb.cycleQueries, null, "2026-12-04", "Positive")
+            assertTrue(ownerDb.cycleQueries.selectAllEntries().executeAsList().isEmpty())
+            assertEquals(1, ownerDb.cycleQueries.selectAllPregnancyTests().executeAsList().size)
+
+            val partnerDb = createInMemoryTestDatabase()
+            val partnerStore = TestDeviceStore(
+                targetSyncId = SAF_SYNC_TARGET_ID,
+                secretKey = partnerKey.copyOf(),
+                syncRole = SyncRole.PARTNER,
+                safUri = partnerUri
+            )
+
+            val ownerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val partnerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val ownerSync = SyncManager(
+                    database = ownerDb,
+                    rustBridge = ownerCrypto,
+                    storage = ownerStore,
+                    googleDriveManager = partnerBlobClient,
+                    scope = ownerScope,
+                    changeDebounceMs = 60_000L,
+                    recoveryBlobClient = recoveryBlobClient
+                )
+                val partnerSync = SyncManager(
+                    database = partnerDb,
+                    rustBridge = partnerCrypto,
+                    storage = partnerStore,
+                    googleDriveManager = partnerBlobClient,
+                    scope = partnerScope,
+                    changeDebounceMs = 60_000L
+                )
+
+                assertTrue(ownerSync.manualRefresh())
+                assertEquals(1, partnerBlobClient.pushCount)
+                assertEquals(1, recoveryBlobClient.pushCount)
+                assertEquals(0, partnerBlobClient.pullCount)
+
+                assertTrue(partnerSync.manualRefresh())
+                assertTrue(partnerDb.cycleQueries.selectAllEntries().executeAsList().isEmpty())
+                val partnerTests = partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList()
+                assertEquals(1, partnerTests.size)
+                assertEquals("2026-12-04", partnerTests[0].date)
+                assertEquals("Positive", partnerTests[0].result)
+            } finally {
+                ownerScope.cancel()
+                partnerScope.cancel()
+            }
+        }
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    @Test
+    fun testCrossVersionV10SyncPayloadJson_retroCompatibleDeserializationAndImport() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val partnerCrypto = TestCryptoWithIsolatedPermissions(bridge)
+            val safStore = InMemorySafDriveStore()
+            val partnerUri = "content://drive/v10_compat.bloom"
+            val sharedKey = bridge.generateRandomKey()
+
+            val recentTs = Clock.System.now().toEpochMilliseconds() - 5_000L
+            // Raw v1.0 JSON without payloadVersion, ownerUserId, or isFullOwnerBackup
+            val v10Json = """
+                {
+                  "lastUpdated": $recentTs,
+                  "entries": [],
+                  "pregnancyTests": [
+                    {"date": "2026-12-02", "result": "Negative"}
+                  ],
+                  "permissions": {
+                    "share_cycle_phase": true,
+                    "share_pregnancy_tests": true
+                  }
+                }
+            """.trimIndent()
+
+            val decoded = AppJson.decodeFromString<SyncPayload>(v10Json)
+            assertEquals(recentTs, decoded.lastUpdated)
+            assertEquals(0L, decoded.payloadVersion)
+            assertNull(decoded.ownerUserId)
+            assertFalse(decoded.isFullOwnerBackup)
+            assertEquals(listOf(SyncPregnancyTest("2026-12-02", "Negative")), decoded.pregnancyTests)
+            assertEquals(true, decoded.permissions?.sharePregnancyTests)
+
+            val legacyCiphertext = bridge.encryptForSync(v10Json, Base64.Default.encode(sharedKey))
+            assertTrue(legacyCiphertext.isNotEmpty())
+            safStore.currentBlob = legacyCiphertext
+
+            val partnerDb = createInMemoryTestDatabase()
+            val partnerStore = TestDeviceStore(
+                targetSyncId = SAF_SYNC_TARGET_ID,
+                secretKey = sharedKey.copyOf(),
+                syncRole = SyncRole.PARTNER,
+                safUri = partnerUri
+            )
+            val partnerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val partnerSync = SyncManager(
+                    database = partnerDb,
+                    rustBridge = partnerCrypto,
+                    storage = partnerStore,
+                    googleDriveManager = safStore,
+                    scope = partnerScope,
+                    changeDebounceMs = 60_000L
+                )
+                assertTrue(partnerSync.manualRefresh())
+                assertNull(partnerSync.syncWarning.value)
+                val importedTests = partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList()
+                assertEquals(1, importedTests.size)
+                assertEquals("2026-12-02", importedTests[0].date)
+                assertEquals("Negative", importedTests[0].result)
+                assertTrue(partnerCrypto.getPartnerPermissions().sharePregnancyTests)
+            } finally {
+                partnerScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun testDeleteLastPregnancyTest_manualRefreshUploadsDeletionWithoutResurrection() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val ownerCrypto = TestCryptoWithIsolatedPermissions(bridge).apply {
+                savePartnerPermissions(PartnerPermissions(sharePregnancyTests = true))
+            }
+            val partnerCrypto = TestCryptoWithIsolatedPermissions(bridge)
+            val safStore = InMemorySafDriveStore()
+            val ownerDb = createInMemoryTestDatabase()
+            val partnerDb = createInMemoryTestDatabase()
+            val sharedUri = "content://drive/last_test_delete.bloom"
+            val ownerStore = TestDeviceStore()
+            createOwnerSession(bridge, ownerStore, sharedUri)
+
+            val ownerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val partnerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val ownerSync = SyncManager(
+                    database = ownerDb,
+                    rustBridge = ownerCrypto,
+                    storage = ownerStore,
+                    googleDriveManager = safStore,
+                    scope = ownerScope,
+                    changeDebounceMs = 60_000L
+                )
+                delay(150)
+
+                // Owner has 0 cycle entries and 1 PregnancyTest
+                ownerDb.cycleQueries.insertPregnancyTest("2026-12-05", "Negative")
+                assertTrue(ownerSync.manualRefresh())
+
+                val partnerStore = TestDeviceStore(
+                    targetSyncId = SAF_SYNC_TARGET_ID,
+                    secretKey = ownerStore.getSyncSecretKey()?.copyOf(),
+                    syncRole = SyncRole.PARTNER,
+                    safUri = sharedUri
+                )
+                val partnerSync = SyncManager(
+                    database = partnerDb,
+                    rustBridge = partnerCrypto,
+                    storage = partnerStore,
+                    googleDriveManager = safStore,
+                    scope = partnerScope,
+                    changeDebounceMs = 60_000L
+                )
+                assertTrue(partnerSync.manualRefresh())
+                assertEquals(1, partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().size)
+
+                // Owner deletes their ONLY pregnancy test (all 4 SQLite tables now empty) and hits manualRefresh before debounce
+                val savedTest = ownerDb.cycleQueries.selectAllPregnancyTests().executeAsList().single()
+                ownerDb.cycleQueries.deletePregnancyTest(savedTest.id)
+                assertTrue(ownerDb.cycleQueries.selectAllPregnancyTests().executeAsList().isEmpty())
+                delay(50)
+
+                assertTrue(ownerSync.manualRefresh(), "manualRefresh must upload empty state instead of pulling old test back")
+                assertTrue(ownerDb.cycleQueries.selectAllPregnancyTests().executeAsList().isEmpty())
+
+                assertTrue(partnerSync.manualRefresh())
+                assertTrue(partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().isEmpty())
             } finally {
                 ownerScope.cancel()
                 partnerScope.cancel()

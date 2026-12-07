@@ -90,8 +90,8 @@ android {
         applicationId = "com.bloom.android"
         minSdk = 24
         targetSdk = 36
-        versionCode = System.getenv("BLOOM_VERSION_CODE")?.toIntOrNull() ?: 1
-        versionName = System.getenv("BLOOM_VERSION_NAME") ?: "1.0"
+        versionCode = System.getenv("BLOOM_VERSION_CODE")?.toIntOrNull() ?: 2
+        versionName = System.getenv("BLOOM_VERSION_NAME") ?: "1.0.1"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

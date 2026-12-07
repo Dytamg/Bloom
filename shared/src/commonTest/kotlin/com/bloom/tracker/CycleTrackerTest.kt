@@ -146,8 +146,11 @@ class CycleTrackerTest {
             val expectedCycleDayBeforeSymptom = tracker.currentCycleDay.value
 
             assertTrue(expectedPeriodBeforeSymptom.isNotEmpty())
-            assertEquals(5, expectedPeriodBeforeSymptom.size)
-            assertEquals(6, expectedFertileBeforeSymptom.size)
+            assertEquals(10, expectedPeriodBeforeSymptom.size)
+            assertEquals(12, expectedFertileBeforeSymptom.size)
+            // Bull et al. calibrated luteal phase for 30d cycle is 13d (ovulation at c3Start + 17d)
+            assertTrue(expectedFertileBeforeSymptom.contains(c3Start.plus(17, DateTimeUnit.DAY)))
+            assertFalse(expectedFertileBeforeSymptom.contains(c3Start.plus(18, DateTimeUnit.DAY)))
             assertTrue(expectedCycleDayBeforeSymptom >= 1)
             assertEquals(11, expectedCycleDayBeforeSymptom)
 
@@ -222,6 +225,195 @@ class CycleTrackerTest {
 
             assertEquals(countBeforeReadOnly, db.cycleQueries.selectAllEntries().executeAsList().size)
             assertFalse(tracker.loggedDates.value.contains(utcToday))
+        }
+    }
+
+    private fun buildCycleEntriesFromLengths(
+        firstStart: LocalDate,
+        lengths: List<Int>,
+        periodDays: Int = 3
+    ): List<CycleEntry> {
+        val entries = mutableListOf<CycleEntry>()
+        var currentStart = firstStart
+        var nextId = 1L
+        val allStarts = mutableListOf(firstStart)
+        for (len in lengths) {
+            currentStart = currentStart.plus(len, DateTimeUnit.DAY)
+            allStarts.add(currentStart)
+        }
+        for (start in allStarts) {
+            for (d in 0 until periodDays) {
+                entries.add(
+                    CycleEntry(
+                        id = nextId++,
+                        date = start.plus(d, DateTimeUnit.DAY).toString(),
+                        intensity = 3,
+                        notes = null,
+                        sexualRelations = null,
+                        painLevel = null,
+                        symptoms = null
+                    )
+                )
+            }
+        }
+        return entries
+    }
+
+    private suspend fun logCyclesAndAwait(
+        tracker: CycleTracker,
+        db: BloomDatabase,
+        starts: List<LocalDate>,
+        periodDays: Int = 3
+    ) {
+        for (start in starts) {
+            tracker.logNewPeriodRange(
+                startDate = start,
+                endDate = start.plus(periodDays - 1, DateTimeUnit.DAY),
+                intensity = 3
+            )
+        }
+        val expectedCount = starts.size * periodDays
+        awaitCondition {
+            db.cycleQueries.selectAllEntries().executeAsList().size == expectedCount &&
+                tracker.loggedDates.value.size == expectedCount &&
+                tracker.predictedDates.value.isNotEmpty()
+        }
+    }
+
+    @Test
+    fun testSkippedMonthAugToOctBackfill_estimatesRealisticCycleLength() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val db = createInMemoryDb()
+            val tracker = CycleTracker(bridge, db.cycleQueries, this)
+
+            // Aug 2 -> Oct 1 = 60 days (1 skipped September cycle): must backfill to ~29-30, NOT 45 or 60
+            val onlySkippedGap = buildCycleEntriesFromLengths(LocalDate.parse("2026-08-02"), listOf(60), periodDays = 4)
+            val gapAnalysis = tracker.analyzeHistory(onlySkippedGap)
+            assertTrue(gapAnalysis.averageLength in 29..30, "Expected 29..30 for 60d skipped gap, got ${gapAnalysis.averageLength}")
+            assertNotEquals(45, gapAnalysis.averageLength)
+            assertFalse(gapAnalysis.isIrregular)
+
+            // Prior normal 29d cycle + 60d skipped September gap -> drops adherence artifact, stays 29
+            val withPriorNormal = buildCycleEntriesFromLengths(LocalDate.parse("2026-07-04"), listOf(29, 60), periodDays = 4)
+            val priorAnalysis = tracker.analyzeHistory(withPriorNormal)
+            assertEquals(29, priorAnalysis.averageLength)
+            assertFalse(priorAnalysis.isIrregular)
+        }
+    }
+
+    @Test
+    fun testDay120UnloggedGap_returnsUnloggedGapAndProjectsForward() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val db = createInMemoryDb()
+            val tracker = CycleTracker(bridge, db.cycleQueries, this)
+            val utcToday = Clock.System.now().toLocalDateTime(TimeZone.UTC).date
+
+            // Day 120 from last period start (Aug -> Dec equivalent relative to today)
+            val c1Start = utcToday.minus(147, DateTimeUnit.DAY)
+            val c2Start = utcToday.minus(119, DateTimeUnit.DAY)
+
+            assertEquals("Unlogged Gap", bridge.calculatePhase(c2Start.toString(), 28))
+            assertEquals("Luteal", bridge.calculatePhase(utcToday.minus(41, DateTimeUnit.DAY).toString(), 28))
+            assertEquals("Unlogged Gap", bridge.calculatePhase(utcToday.minus(42, DateTimeUnit.DAY).toString(), 28))
+
+            logCyclesAndAwait(tracker, db, listOf(c1Start, c2Start), periodDays = 4)
+
+            assertTrue(tracker.currentCycleDay.value >= 120)
+            assertEquals(120, tracker.currentCycleDay.value)
+            assertTrue(tracker.predictedDates.value.isNotEmpty())
+            assertTrue(tracker.predictedDates.value.all { it > utcToday })
+            assertTrue(tracker.fertileDates.value.isNotEmpty())
+            assertTrue(tracker.fertileDates.value.all { it >= utcToday })
+        }
+    }
+
+    @Test
+    fun testEmpiricalBayesColdStart_andGenuinePcosIrregularCycles() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val db = createInMemoryDb()
+            val tracker = CycleTracker(bridge, db.cycleQueries, this)
+            val baseDate = LocalDate.parse("2026-01-01")
+
+            // n = 1 cold start shrinkage toward 28.5 prior
+            val oneLong = tracker.analyzeHistory(buildCycleEntriesFromLengths(baseDate, listOf(35)))
+            assertEquals(32, oneLong.averageLength)
+            assertFalse(oneLong.isIrregular)
+
+            val oneShort = tracker.analyzeHistory(buildCycleEntriesFromLengths(baseDate, listOf(21)))
+            assertEquals(24, oneShort.averageLength)
+            assertFalse(oneShort.isIrregular)
+
+            // n = 2 regular vs wide dispersion
+            val twoRegular = tracker.analyzeHistory(buildCycleEntriesFromLengths(baseDate, listOf(28, 30)))
+            assertEquals(29, twoRegular.averageLength)
+            assertFalse(twoRegular.isIrregular)
+
+            val twoWide = tracker.analyzeHistory(buildCycleEntriesFromLengths(baseDate, listOf(22, 35)))
+            assertTrue(twoWide.isIrregular)
+
+            // Genuine PCOS / oligomenorrhea 50d cycles preserved and flagged irregular
+            val pcos = tracker.analyzeHistory(buildCycleEntriesFromLengths(baseDate, listOf(34, 50, 35, 52)))
+            assertTrue(pcos.isIrregular)
+            assertTrue(pcos.averageLength in 35..48, "Expected PCOS estimate in 35..48, got ${pcos.averageLength}")
+        }
+    }
+
+    @Test
+    fun testBullCalibratedLutealOffset_andVarianceWidenedFertileWindow() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val utcToday = Clock.System.now().toLocalDateTime(TimeZone.UTC).date
+
+            // Short 22d cycles -> calibrated luteal 11d (ovulation at cycle day 11; Ovulation window days 8..=12, Luteal starts day 13)
+            assertEquals("Ovulation", bridge.calculatePhase(utcToday.minus(10, DateTimeUnit.DAY).toString(), 22))
+            assertEquals("Ovulation", bridge.calculatePhase(utcToday.minus(11, DateTimeUnit.DAY).toString(), 22))
+            assertEquals("Luteal", bridge.calculatePhase(utcToday.minus(12, DateTimeUnit.DAY).toString(), 22))
+
+            val shortDb = createInMemoryDb()
+            val shortTracker = CycleTracker(bridge, shortDb.cycleQueries, this)
+            val shortLast = utcToday.minus(4, DateTimeUnit.DAY)
+            val shortStarts = listOf(
+                shortLast.minus(66, DateTimeUnit.DAY),
+                shortLast.minus(44, DateTimeUnit.DAY),
+                shortLast.minus(22, DateTimeUnit.DAY),
+                shortLast
+            )
+            logCyclesAndAwait(shortTracker, shortDb, shortStarts)
+            assertEquals(12, shortTracker.fertileDates.value.size)
+            assertTrue(shortTracker.fertileDates.value.contains(shortLast.plus(11, DateTimeUnit.DAY)))
+            assertFalse(shortTracker.fertileDates.value.contains(shortLast.plus(12, DateTimeUnit.DAY)))
+
+            // Long 34d cycles -> calibrated luteal 14d (ovulation at cycle day 20)
+            val longDb = createInMemoryDb()
+            val longTracker = CycleTracker(bridge, longDb.cycleQueries, this)
+            val longLast = utcToday.minus(5, DateTimeUnit.DAY)
+            val longStarts = listOf(
+                longLast.minus(102, DateTimeUnit.DAY),
+                longLast.minus(68, DateTimeUnit.DAY),
+                longLast.minus(34, DateTimeUnit.DAY),
+                longLast
+            )
+            logCyclesAndAwait(longTracker, longDb, longStarts)
+            assertEquals(12, longTracker.fertileDates.value.size)
+            assertTrue(longTracker.fertileDates.value.contains(longLast.plus(20, DateTimeUnit.DAY)))
+            assertFalse(longTracker.fertileDates.value.contains(longLast.plus(21, DateTimeUnit.DAY)))
+
+            // High-variance irregular cycles [21, 42, 24, 45, 22] -> variance_days=4, extra_spread=2 -> 10d/cycle (20 total)
+            val irrDb = createInMemoryDb()
+            val irrTracker = CycleTracker(bridge, irrDb.cycleQueries, this)
+            val irrStarts = mutableListOf(utcToday.minus(158, DateTimeUnit.DAY))
+            for (len in listOf(21, 42, 24, 45, 22)) {
+                irrStarts.add(irrStarts.last().plus(len, DateTimeUnit.DAY))
+            }
+            logCyclesAndAwait(irrTracker, irrDb, irrStarts)
+            assertEquals(20, irrTracker.fertileDates.value.size)
         }
     }
 }

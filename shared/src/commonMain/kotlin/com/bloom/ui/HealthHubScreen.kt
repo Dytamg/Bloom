@@ -41,9 +41,16 @@ import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.bloom.db.CycleQueries
+import com.bloom.db.PregnancyTest
 import com.bloom.notifications.NotificationScheduler
 import com.bloom.notifications.reminderNotificationId
 import com.bloom.sync.PartnerPermissions
+import com.bloom.ui.components.PregnancyTestDeleteConfirmDialog
+import com.bloom.ui.components.PregnancyTestFormDialog
+import com.bloom.ui.components.PregnancyTestItemCard
+import com.bloom.ui.components.saveOrUpdatePregnancyTest
+import com.bloom.utils.AppStrings
+import kotlinx.datetime.LocalDate
 import kotlin.time.Clock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -1103,7 +1110,9 @@ fun PregnancyTestTab(
     notificationScheduler: com.bloom.notifications.NotificationScheduler,
     primaryColor: Color
 ) {
-    var showLogDialog by remember { mutableStateOf(false) }
+    var showFormDialog by remember { mutableStateOf(false) }
+    var editingTest by remember { mutableStateOf<PregnancyTest?>(null) }
+    var deletingTest by remember { mutableStateOf<PregnancyTest?>(null) }
     var showReminderDialog by remember { mutableStateOf(false) }
 
     val tests by remember(queries) {
@@ -1120,7 +1129,10 @@ fun PregnancyTestTab(
         if (!isPartner) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Button(
-                    onClick = { showLogDialog = true },
+                    onClick = {
+                        editingTest = null
+                        showFormDialog = true
+                    },
                     modifier = Modifier.heightIn(min = 48.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = primaryColor)
                 ) {
@@ -1188,112 +1200,49 @@ fun PregnancyTestTab(
             Text("No tests logged yet.", color = Color.Gray, style = MaterialTheme.typography.bodyMedium)
         } else {
             tests.forEach { pt ->
-                Card(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color.White),
-                    border = BorderStroke(1.dp, Color.LightGray.copy(alpha=0.5f))
-                ) {
-                    Row(modifier = Modifier.padding(16.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(com.bloom.utils.formatDateByRegion(pt.date), style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = pt.result,
-                            fontWeight = FontWeight.Bold,
-                            color = when (pt.result) {
-                                "Positive" -> Color(0xFFD32F2F)
-                                "Negative" -> Color(0xFF388E3C)
-                                else -> Color.Gray
-                            }
-                        )
-                    }
-                }
-            }
-        }
-    }
-    
-    AnimatedVisibility(
-        visible = showLogDialog,
-        enter = bloomOverlayEnter(),
-        exit = bloomOverlayExit()
-    ) {
-        var selectedResult by remember { mutableStateOf("Negative") }
-        var showDatePicker by remember { mutableStateOf(false) }
-        var selectedDate by remember { mutableStateOf(Clock.System.todayIn(TimeZone.currentSystemDefault())) }
-
-        if (showDatePicker) {
-            val datePickerState = rememberDatePickerState(
-                initialSelectedDateMillis = Clock.System.now().toEpochMilliseconds()
-            )
-            DatePickerDialog(
-                onDismissRequest = { showDatePicker = false },
-                colors = DatePickerDefaults.colors(containerColor = LocalAppColors.current.surface),
-                confirmButton = {
-                    TextButton(onClick = {
-                        datePickerState.selectedDateMillis?.let { millis ->
-                            val inst = kotlin.time.Instant.fromEpochMilliseconds(millis)
-                            selectedDate = inst.toLocalDateTime(TimeZone.UTC).date
-                        }
-                        showDatePicker = false
-                    }) { Text("OK", color = primaryColor) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
-                }
-            ) {
-                DatePicker(
-                    state = datePickerState,
-                    colors = DatePickerDefaults.colors(
-                        selectedDayContainerColor = primaryColor,
-                        todayDateBorderColor = primaryColor,
-                        todayContentColor = primaryColor
-                    )
+                PregnancyTestItemCard(
+                    test = pt,
+                    isPartner = isPartner,
+                    strings = AppStrings,
+                    onEdit = {
+                        editingTest = pt
+                        showFormDialog = true
+                    },
+                    onDelete = { deletingTest = pt },
+                    modifier = Modifier.padding(vertical = 4.dp)
                 )
             }
         }
+    }
 
-        AlertDialog(
-            onDismissRequest = { showLogDialog = false },
-            modifier = Modifier.animateEnterExit(
-                enter = bloomOverlayEnter(),
-                exit = bloomOverlayExit()
-            ),
-            containerColor = LocalAppColors.current.surface,
-            title = { Text("Log Pregnancy Test") },
-            text = {
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { showDatePicker = true }.padding(vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Date", style = MaterialTheme.typography.bodyLarge)
-                        Text(com.bloom.utils.formatDateByRegion(selectedDate.toString()), color = primaryColor, fontWeight = FontWeight.Bold)
-                    }
-                    HorizontalDivider(color = Color.LightGray.copy(alpha = 0.3f))
-                    Spacer(Modifier.height(16.dp))
-                    Text("What was the result?")
-                    Spacer(Modifier.height(8.dp))
-                    listOf("Negative", "Positive", "Invalid/Wrong").forEach { res ->
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { selectedResult = res }.padding(4.dp)) {
-                            RadioButton(
-                                selected = selectedResult == res, 
-                                onClick = { selectedResult = res },
-                                colors = RadioButtonDefaults.colors(selectedColor = primaryColor)
-                            )
-                            Text(res, modifier = Modifier.padding(start = 8.dp))
-                        }
-                    }
-                }
+    if (showFormDialog) {
+        val initialDate = editingTest?.date?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+            ?: Clock.System.todayIn(TimeZone.currentSystemDefault())
+        PregnancyTestFormDialog(
+            initialDate = initialDate,
+            initialResult = editingTest?.result ?: "Negative",
+            isEditing = editingTest != null,
+            strings = AppStrings,
+            onDismiss = {
+                showFormDialog = false
+                editingTest = null
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    queries.insertPregnancyTest(selectedDate.toString(), selectedResult)
-                    showLogDialog = false
-                }) {
-                    Text("Save", color = primaryColor)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLogDialog = false }) { Text("Cancel") }
+            onSave = { newDate, newResult ->
+                saveOrUpdatePregnancyTest(queries, editingTest, newDate, newResult)
+                showFormDialog = false
+                editingTest = null
+            }
+        )
+    }
+
+    deletingTest?.let { target ->
+        PregnancyTestDeleteConfirmDialog(
+            testDate = target.date,
+            strings = AppStrings,
+            onDismiss = { deletingTest = null },
+            onConfirmDelete = {
+                queries.deletePregnancyTest(target.id)
+                deletingTest = null
             }
         )
     }

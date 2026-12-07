@@ -34,9 +34,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.bloom.db.BloomDatabase
+import com.bloom.db.PregnancyTest
 import com.bloom.ffi.RustBridge
 import com.bloom.tracker.CycleTracker
 import com.bloom.db.CycleEntry
+import com.bloom.ui.components.saveOrUpdatePregnancyTest
 import com.bloom.storage.SecureStorageManager
 import com.bloom.auth.SessionManager
 import com.bloom.auth.SessionState
@@ -310,6 +312,11 @@ fun App(
         if (isInitializing) kotlinx.coroutines.flow.flowOf(null)
         else cycleQueries.getBirthControl().asFlow().mapToOneOrNull(Dispatchers.IO)
     }.collectAsState(initial = null)
+
+    val allPregnancyTests by remember(isInitializing) {
+        if (isInitializing) kotlinx.coroutines.flow.flowOf(emptyList())
+        else cycleQueries.selectAllPregnancyTests().asFlow().mapToList(Dispatchers.IO)
+    }.collectAsState(initial = emptyList())
     var triggerStepUpAuth by remember { mutableStateOf(0) }
     var stepUpFallbackTrigger by remember { mutableStateOf(0) }
     var retryTrigger by remember { mutableStateOf(0) }
@@ -427,6 +434,7 @@ fun App(
                     cycleQueries = cycleQueries,
                     latestEntries = latestEntries,
                     birthControl = birthControl,
+                    pregnancyTests = allPregnancyTests,
                     cycleTracker = cycleTracker,
                     userId = if (sessionState is SessionState.Unlocked) {
                         val unlocked = sessionState as SessionState.Unlocked
@@ -485,6 +493,7 @@ fun AppContent(
     cycleQueries: com.bloom.db.CycleQueries,
     latestEntries: List<CycleEntry>,
     birthControl: com.bloom.db.BirthControl?,
+    pregnancyTests: List<PregnancyTest> = emptyList(),
     cycleTracker: CycleTracker,
     userId: String,
     storage: SecureStorageManager,
@@ -797,7 +806,12 @@ fun AppContent(
                                 )
                             } else {
                                 // Partner: show tabs based on owner-granted permissions
-                                if (partnerPerms.shareCyclePhase || partnerPerms.shareFlowIntensity || partnerPerms.shareSymptomsMoods || partnerPerms.shareSexualActivity) {
+                                val showCalendarTab = partnerPerms.shareCyclePhase ||
+                                    partnerPerms.shareFlowIntensity ||
+                                    partnerPerms.shareSymptomsMoods ||
+                                    partnerPerms.shareSexualActivity ||
+                                    partnerPerms.sharePregnancyTests
+                                if (showCalendarTab) {
                                     NavigationBarItem(
                                         icon = { BloomNavBarIcon(Icons.Default.CalendarMonth, currentScreen is Screen.Calendar) },
                                         label = { Text("Calendar", style = MaterialTheme.typography.labelSmall) },
@@ -1107,11 +1121,18 @@ fun AppContent(
                                     syncProviderMode = syncProviderMode
                                 )
                                 is Screen.Calendar -> {
-                                    val hasCalPerms = partnerPerms.shareCyclePhase || partnerPerms.shareFlowIntensity || partnerPerms.shareSymptomsMoods || partnerPerms.shareSexualActivity
+                                    val hasCalPerms = partnerPerms.shareCyclePhase ||
+                                        partnerPerms.shareFlowIntensity ||
+                                        partnerPerms.shareSymptomsMoods ||
+                                        partnerPerms.shareSexualActivity ||
+                                        partnerPerms.sharePregnancyTests
                                     if (state.isPartner && !hasCalPerms) {
                                         LaunchedEffect(Unit) { onScreenChange(Screen.Home) }
                                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Access revoked by partner") }
                                     } else {
+                                        val visiblePregnancyTests = remember(pregnancyTests, state.isPartner, partnerPerms.sharePregnancyTests) {
+                                            if (state.isPartner && !partnerPerms.sharePregnancyTests) emptyList() else pregnancyTests
+                                        }
                                         CalendarScreen(
                                             cycleTracker = cycleTracker, 
                                             entries = latestEntries,
@@ -1122,7 +1143,18 @@ fun AppContent(
                                                 editingEndDate = end
                                             },
                                             onDeleteEntry = if (state.isPartner) {{ /* read-only */ }} else {{ cycleTracker.deleteEntry(it) }},
-                                            onDeleteEntries = if (state.isPartner) {{ /* read-only */ }} else {{ cycleTracker.deleteEntries(it) }}
+                                            onDeleteEntries = if (state.isPartner) {{ /* read-only */ }} else {{ cycleTracker.deleteEntries(it) }},
+                                            pregnancyTests = visiblePregnancyTests,
+                                            onSavePregnancyTest = { existing, date, res ->
+                                                if (!state.isPartner) {
+                                                    saveOrUpdatePregnancyTest(cycleQueries, existing, date, res)
+                                                }
+                                            },
+                                            onDeletePregnancyTest = { test ->
+                                                if (!state.isPartner) {
+                                                    cycleQueries.deletePregnancyTest(test.id)
+                                                }
+                                            }
                                         )
                                     }
                                 }

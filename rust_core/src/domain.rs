@@ -158,21 +158,34 @@ pub struct SyncPayload {
     pub partner_permissions: Option<PartnerPermissions>,
 }
 
-/// Maps a 1-based cycle day to its cycle phase label.
-fn classify_cycle_day(day_of_cycle: i64, ovulation_day: i64, cycle_length: i64) -> &'static str {
-    if day_of_cycle <= 5 {
-        return "Menstrual";
+/// Returns the clinically calibrated luteal phase duration (*Bull et al., 2019*).
+pub fn calibrated_luteal_days(estimated_cycle_len: u32) -> i64 {
+    match estimated_cycle_len {
+        0..=23 => 11,
+        24..=26 => 12,
+        27..=31 => 13,
+        _ => 14,
     }
-    if day_of_cycle < ovulation_day - 3 {
-        return "Follicular";
+}
+
+/// Maps a 1-based cycle day to its cycle phase label without modulo wrapping overdue cycles.
+fn classify_cycle_day(day: i64, cycle_len: i64) -> &'static str {
+    if day <= cycle_len {
+        let ovulation_day = (cycle_len - calibrated_luteal_days(cycle_len as u32)).max(6);
+        if day <= 5 {
+            "Menstrual"
+        } else if day < ovulation_day - 3 {
+            "Follicular"
+        } else if day <= ovulation_day + 1 {
+            "Ovulation"
+        } else {
+            "Luteal"
+        }
+    } else if day <= cycle_len + 14 {
+        "Luteal"
+    } else {
+        "Unlogged Gap"
     }
-    if day_of_cycle <= ovulation_day + 2 {
-        return "Ovulation";
-    }
-    if day_of_cycle <= cycle_length {
-        return "Luteal";
-    }
-    "Unknown"
 }
 
 pub fn calculate_phase_internal(last_period_date: &str, avg_cycle_length: i32, today: NaiveDate) -> String {
@@ -183,14 +196,13 @@ pub fn calculate_phase_internal(last_period_date: &str, avg_cycle_length: i32, t
         Ok(d) => d,
         Err(_) => return "Unknown".to_string(),
     };
-    let cycle_length = avg_cycle_length.clamp(15, 90) as i64;
+    let cycle_len = avg_cycle_length.clamp(15, 90) as i64;
     let diff = today.signed_duration_since(parsed_date).num_days();
     if diff < 0 {
         return "Unknown".to_string();
     }
-    let day_of_cycle = (diff % cycle_length) + 1;
-    let ovulation_day = cycle_length - 14;
-    classify_cycle_day(day_of_cycle, ovulation_day, cycle_length).to_string()
+    let day = diff + 1;
+    classify_cycle_day(day, cycle_len).to_string()
 }
 
 pub fn predict_next_period_internal(last_period_date: &str, avg_cycle_length: i32) -> String {
@@ -300,11 +312,56 @@ fn parse_sorted_bleeding_dates(history_json: &str) -> Vec<NaiveDate> {
     dates
 }
 
-/// Formats a sequence of day offsets from `anchor` as `YYYY-MM-DD` strings.
-fn format_date_offsets(anchor: NaiveDate, offsets: impl Iterator<Item = i64>) -> Vec<String> {
-    offsets
-        .map(|offset| (anchor + Duration::days(offset)).format("%Y-%m-%d").to_string())
-        .collect()
+/// Advances `first_projected_start` into the upcoming cycle when `days_elapsed` exceeds `estimated_length + 14`.
+fn compute_first_projected_start(
+    latest_start: NaiveDate,
+    reference_date: NaiveDate,
+    estimated_length: i64,
+) -> NaiveDate {
+    let days_elapsed = (reference_date - latest_start).num_days();
+    if days_elapsed > estimated_length + 14 {
+        let cycles_ahead = (days_elapsed / estimated_length) + 1;
+        latest_start + Duration::days(cycles_ahead * estimated_length)
+    } else {
+        latest_start + Duration::days(estimated_length)
+    }
+}
+
+/// Formats sorted, deduplicated `NaiveDate` entries as `YYYY-MM-DD` strings.
+fn format_sorted_dates(mut dates: Vec<NaiveDate>) -> Vec<String> {
+    dates.sort_unstable();
+    dates.dedup();
+    dates.into_iter().map(|d| d.format("%Y-%m-%d").to_string()).collect()
+}
+
+/// Builds 2 consecutive projected cycles of expected period days and calibrated fertile windows.
+fn build_projected_windows(
+    first_projected_start: NaiveDate,
+    estimated_length: u32,
+    avg_period_days: u32,
+    prediction: &prediction_engine::CyclePrediction,
+) -> (Vec<String>, Vec<String>) {
+    let mut expected_dates = Vec::new();
+    let mut fertile_dates = Vec::new();
+    let luteal_days = calibrated_luteal_days(estimated_length);
+    let extra_spread = if prediction.is_irregular || prediction.variance_days >= 2 {
+        (prediction.variance_days as i64).min(2)
+    } else {
+        0
+    };
+
+    for cycle_offset in 0..=1i64 {
+        let proj_start = first_projected_start + Duration::days(cycle_offset * estimated_length as i64);
+        for d in 0..(avg_period_days as i64) {
+            expected_dates.push(proj_start + Duration::days(d));
+        }
+        let ovulation_date = proj_start - Duration::days(luteal_days);
+        for d in (-5 - extra_spread)..=extra_spread {
+            fertile_dates.push(ovulation_date + Duration::days(d));
+        }
+    }
+
+    (format_sorted_dates(expected_dates), format_sorted_dates(fertile_dates))
 }
 
 pub fn analyze_cycle_history_internal(dates_csv: &str) -> String {
@@ -337,12 +394,14 @@ pub fn calculate_next_cycle_at_date(history_json: &str, reference_date: NaiveDat
     let prediction = prediction_engine::predict_irregular_cycle(&lengths);
     let estimated_length = prediction.estimated_length_days.clamp(21, 60);
     let current_day = ((reference_date - latest_start).num_days() + 1).max(1);
-    let next_period_start = latest_start + Duration::days(estimated_length as i64);
-    let ovulation_date = next_period_start - Duration::days(14);
+    let first_projected_start =
+        compute_first_projected_start(latest_start, reference_date, estimated_length as i64);
+    let (expected_period_days, fertile_window) =
+        build_projected_windows(first_projected_start, estimated_length, avg_period_days, &prediction);
 
     let res = NextCycleResult {
-        expected_period_days: format_date_offsets(next_period_start, 0..(avg_period_days as i64)),
-        fertile_window: format_date_offsets(ovulation_date, -5..=0),
+        expected_period_days,
+        fertile_window,
         current_day_of_cycle: current_day,
         estimated_length,
         is_irregular: prediction.is_irregular,
@@ -496,7 +555,7 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&res_json).unwrap();
 
         assert_eq!(parsed["currentDayOfCycle"], 11);
-        assert_eq!(parsed["estimatedLength"], 30);
+        assert_eq!(parsed["estimatedLength"], 29);
         assert_eq!(parsed["isIrregular"], false);
 
         let expected_days: Vec<&str> = parsed["expectedPeriodDays"]
@@ -507,7 +566,10 @@ mod tests {
             .collect();
         assert_eq!(
             expected_days,
-            vec!["2026-03-02", "2026-03-03", "2026-03-04", "2026-03-05"]
+            vec![
+                "2026-03-01", "2026-03-02", "2026-03-03", "2026-03-04",
+                "2026-03-30", "2026-03-31", "2026-04-01", "2026-04-02"
+            ]
         );
 
         let fertile_days: Vec<&str> = parsed["fertileWindow"]
@@ -516,7 +578,7 @@ mod tests {
             .iter()
             .map(|v| v.as_str().unwrap())
             .collect();
-        assert_eq!(fertile_days.len(), 6);
+        assert_eq!(fertile_days.len(), 12);
         assert_eq!(
             fertile_days,
             vec![
@@ -525,7 +587,13 @@ mod tests {
                 "2026-02-13",
                 "2026-02-14",
                 "2026-02-15",
-                "2026-02-16"
+                "2026-02-16",
+                "2026-03-12",
+                "2026-03-13",
+                "2026-03-14",
+                "2026-03-15",
+                "2026-03-16",
+                "2026-03-17"
             ]
         );
     }
@@ -562,25 +630,25 @@ mod tests {
             calculate_phase_internal(start, 28, NaiveDate::from_ymd_opt(2026, 1, 5).unwrap()),
             "Menstrual"
         );
-        // Day 6..10 -> Follicular (ovulation_day = 14, < 11)
+        // Day 6..=11 -> Follicular (ovulation_day = 28 - 13 = 15, < 12)
         assert_eq!(
             calculate_phase_internal(start, 28, NaiveDate::from_ymd_opt(2026, 1, 6).unwrap()),
             "Follicular"
         );
         assert_eq!(
-            calculate_phase_internal(start, 28, NaiveDate::from_ymd_opt(2026, 1, 10).unwrap()),
+            calculate_phase_internal(start, 28, NaiveDate::from_ymd_opt(2026, 1, 11).unwrap()),
             "Follicular"
         );
-        // Day 11..=16 -> Ovulation
+        // Day 12..=16 -> Ovulation (ovulation_day - 3 ..= ovulation_day + 1)
         assert_eq!(
-            calculate_phase_internal(start, 28, NaiveDate::from_ymd_opt(2026, 1, 11).unwrap()),
+            calculate_phase_internal(start, 28, NaiveDate::from_ymd_opt(2026, 1, 12).unwrap()),
             "Ovulation"
         );
         assert_eq!(
             calculate_phase_internal(start, 28, NaiveDate::from_ymd_opt(2026, 1, 16).unwrap()),
             "Ovulation"
         );
-        // Day 17..=28 -> Luteal
+        // Day 17..=42 -> Luteal (includes up to cycle_len + 14 overdue grace)
         assert_eq!(
             calculate_phase_internal(start, 28, NaiveDate::from_ymd_opt(2026, 1, 17).unwrap()),
             "Luteal"
@@ -588,6 +656,15 @@ mod tests {
         assert_eq!(
             calculate_phase_internal(start, 28, NaiveDate::from_ymd_opt(2026, 1, 28).unwrap()),
             "Luteal"
+        );
+        assert_eq!(
+            calculate_phase_internal(start, 28, NaiveDate::from_ymd_opt(2026, 2, 11).unwrap()),
+            "Luteal"
+        );
+        // Day 43+ -> Unlogged Gap
+        assert_eq!(
+            calculate_phase_internal(start, 28, NaiveDate::from_ymd_opt(2026, 2, 12).unwrap()),
+            "Unlogged Gap"
         );
         // Invalid / future date
         assert_eq!(
@@ -598,6 +675,81 @@ mod tests {
             calculate_phase_internal(start, 28, NaiveDate::from_ymd_opt(2025, 12, 31).unwrap()),
             "Unknown"
         );
+    }
+
+    #[test]
+    fn test_calibrated_luteal_days_bull_2019() {
+        assert_eq!(calibrated_luteal_days(22), 11);
+        assert_eq!(calibrated_luteal_days(25), 12);
+        assert_eq!(calibrated_luteal_days(28), 13);
+        assert_eq!(calibrated_luteal_days(34), 14);
+    }
+
+    #[test]
+    fn test_day_120_unlogged_gap_and_forward_projection() {
+        let day_120_date = NaiveDate::from_ymd_opt(2026, 4, 30).unwrap();
+        assert_eq!(
+            calculate_phase_internal("2026-01-01", 28, day_120_date),
+            "Unlogged Gap"
+        );
+
+        let history_json = r#"[
+            {"date":"2025-12-04","intensity":3},
+            {"date":"2026-01-01","intensity":4}
+        ]"#;
+        let res_json = calculate_next_cycle_at_date(history_json, day_120_date);
+        let parsed: serde_json::Value = serde_json::from_str(&res_json).unwrap();
+        assert_eq!(parsed["currentDayOfCycle"], 120);
+        assert_eq!(parsed["estimatedLength"], 28);
+
+        let expected_days: Vec<&str> = parsed["expectedPeriodDays"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(expected_days[0], "2026-05-21");
+        assert_eq!(expected_days.len(), 2);
+        assert_eq!(expected_days[1], "2026-06-18");
+
+        let fertile_days: Vec<&str> = parsed["fertileWindow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(fertile_days.first().copied(), Some("2026-05-03"));
+        assert_eq!(fertile_days.last().copied(), Some("2026-06-05"));
+    }
+
+    #[test]
+    fn test_aug_oct_skipped_sep_backfill_next_cycle() {
+        let history_json = r#"[
+            {"date":"2026-08-01","intensity":3},
+            {"date":"2026-08-02","intensity":4},
+            {"date":"2026-08-03","intensity":3},
+            {"date":"2026-08-04","intensity":2},
+            {"date":"2026-09-30","intensity":3},
+            {"date":"2026-10-01","intensity":4},
+            {"date":"2026-10-02","intensity":3},
+            {"date":"2026-10-03","intensity":2}
+        ]"#;
+        let ref_date = NaiveDate::from_ymd_opt(2026, 10, 10).unwrap();
+        let res_json = calculate_next_cycle_at_date(history_json, ref_date);
+        let parsed: serde_json::Value = serde_json::from_str(&res_json).unwrap();
+
+        assert_eq!(parsed["currentDayOfCycle"], 11);
+        assert_eq!(parsed["estimatedLength"], 29);
+        assert_eq!(parsed["isIrregular"], false);
+        let expected_days: Vec<&str> = parsed["expectedPeriodDays"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(expected_days[0], "2026-10-29");
+        assert_eq!(expected_days[4], "2026-11-27");
+        assert_eq!(expected_days.len(), 8);
     }
 
     #[test]

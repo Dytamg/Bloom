@@ -216,6 +216,7 @@ fun MainDashboard(
         val phaseDisplayKey = when {
             !canSeeCyclePhase -> "hidden_by_partner"
             currentPhase == "Loading" -> "loading"
+            currentPhase == "Unlogged Gap" -> "unlogged_gap"
             currentPhase != "Invalid Date" && currentPhase != "Hidden" -> {
                 "active_${currentPhase}_${if (lastEntryDate == null) 0 else currentDay}_$avgLength"
             }
@@ -270,25 +271,16 @@ fun MainDashboard(
                                 )
                             }
                             "awaiting_period" -> {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = AppStrings.get("awaiting_period_title"),
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = Color(0xFF3E3636),
-                                        textAlign = TextAlign.Center
-                                    )
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(
-                                        text = AppStrings.get("awaiting_period_subtitle"),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color.Gray,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
+                                DashboardStatusCircleContent(
+                                    title = AppStrings.get("awaiting_period_title"),
+                                    subtitle = AppStrings.get("awaiting_period_subtitle")
+                                )
+                            }
+                            "unlogged_gap" -> {
+                                DashboardStatusCircleContent(
+                                    title = AppStrings.get("phase_unlogged_gap"),
+                                    subtitle = AppStrings.get("unlogged_gap_subtitle")
+                                )
                             }
                             else -> {
                                 Text(
@@ -306,6 +298,7 @@ fun MainDashboard(
         
         val countdownMsg = when {
             canSeeCyclePhase && currentPhase == "Loading" -> "Updating predictions..."
+            canSeeCyclePhase && currentPhase == "Unlogged Gap" -> AppStrings.get("unlogged_gap_subtitle")
             canSeeCyclePhase && currentPhase != "Hidden" -> {
                 val daysUntil = avgLength - currentDay
                 if (daysUntil >= 0) "$daysUntil days until next cycle" else "Period late by ${-daysUntil} days"
@@ -326,7 +319,11 @@ fun MainDashboard(
                     transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(180)) },
                     label = "DashboardCountdownTransition"
                 ) { msg ->
-                    Text(msg, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         }
@@ -739,5 +736,31 @@ fun PartnerStatsGrid(entries: List<CycleEntry>, birthControl: com.bloom.db.Birth
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DashboardStatusCircleContent(
+    title: String,
+    subtitle: String
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = Color(0xFF3E3636),
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = Color.Gray,
+            textAlign = TextAlign.Center
+        )
     }
 }

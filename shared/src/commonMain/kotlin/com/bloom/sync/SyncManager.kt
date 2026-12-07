@@ -769,6 +769,22 @@ class SyncManager(
         }
     }
 
+    private fun hasLocalOwnerData(): Boolean {
+        val queries = database.cycleQueries
+        return queries.selectAllEntries().executeAsList().isNotEmpty() ||
+            queries.selectAllPregnancyTests().executeAsList().isNotEmpty() ||
+            queries.selectAllReminders().executeAsList().isNotEmpty() ||
+            queries.getBirthControl().executeAsOneOrNull() != null
+    }
+
+    private fun shouldUploadOnManualRefresh(isOwner: Boolean, forceResync: Boolean): Boolean =
+        isOwner && (
+            hasLocalOwnerData() ||
+                hasPendingChanges.value ||
+                storage.hasPendingSyncUpload() ||
+                (!forceResync && hasPriorSyncState())
+            )
+
     suspend fun manualRefresh(forceResync: Boolean = false): Boolean = uploadMutex.withLock {
         if (!forceResync && !checkRateLimit()) {
             _syncWarning.value = "Rate limit reached. Please wait before syncing again."
@@ -777,9 +793,8 @@ class SyncManager(
         withContext(Dispatchers.IO) {
             val partnerFileId = storage.getTargetSyncId()
             val isOwner = isOwnerMode()
-            val hasLocalEntries = database.cycleQueries.selectAllEntries().executeAsList().isNotEmpty()
 
-            if (isOwner && hasLocalEntries) {
+            if (shouldUploadOnManualRefresh(isOwner, forceResync)) {
                 return@withContext prepareAndUploadPayloadLocked() != null
             }
 

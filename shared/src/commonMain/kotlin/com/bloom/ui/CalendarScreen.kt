@@ -43,7 +43,12 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import com.bloom.db.CycleEntry
+import com.bloom.db.PregnancyTest
 import com.bloom.sync.PartnerPermissions
+import com.bloom.ui.components.PregnancyTestDeleteConfirmDialog
+import com.bloom.ui.components.PregnancyTestFormDialog
+import com.bloom.ui.components.PregnancyTestIndicatorColor
+import com.bloom.ui.components.PregnancyTestItemCard
 import com.bloom.utils.AppStrings
 import kotlinx.datetime.*
 import kotlinx.coroutines.launch
@@ -135,6 +140,7 @@ fun CalendarGrid(
     sexualActivityDates: Map<LocalDate, String> = emptyMap(),
     symptomOnlyDates: Set<LocalDate> = emptySet(),
     zeroFlowDates: Set<LocalDate> = symptomOnlyDates,
+    testDatesSet: Set<String> = emptySet(),
     selectedDate: LocalDate?,
     onDateSelected: (LocalDate) -> Unit
 ) {
@@ -178,6 +184,7 @@ fun CalendarGrid(
                             val sexualType = sexualActivityDates[currentDate]?.lowercase()
                             val effectiveZeroFlow = if (zeroFlowDates.isNotEmpty()) zeroFlowDates else symptomOnlyDates
                             val isZeroFlow = effectiveZeroFlow.contains(currentDate) && !isLogged
+                            val hasPregnancyTest = testDatesSet.contains(currentDate.toString())
                             
                             val appColors = LocalAppColors.current
                             val PeriodColor = appColors.primaryVariant
@@ -202,6 +209,7 @@ fun CalendarGrid(
                                 if (isFertile) append(", Fertile window")
                                 if (isZeroFlow) append(", Symptoms logged, no flow")
                                 if (isSexual) append(", $intimacyLabel")
+                                if (hasPregnancyTest) append(", ${AppStrings.get("pregnancy_test_label")}")
                             }
 
                             Box(
@@ -296,6 +304,18 @@ fun CalendarGrid(
                                             modifier = Modifier.size(8.dp)
                                         )
                                     }
+                                    if (hasPregnancyTest) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(5.dp)
+                                                .clip(CircleShape)
+                                                .background(PregnancyTestIndicatorColor)
+                                                .then(
+                                                    if (isLogged) Modifier.border(0.5.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+                                                    else Modifier
+                                                )
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -318,7 +338,10 @@ fun CalendarScreen(
     partnerPerms: PartnerPermissions? = null,
     onEditEntry: (CycleEntry, String?) -> Unit,
     onDeleteEntry: (Long) -> Unit,
-    onDeleteEntries: (List<Long>) -> Unit = { ids -> ids.forEach(onDeleteEntry) }
+    onDeleteEntries: (List<Long>) -> Unit = { ids -> ids.forEach(onDeleteEntry) },
+    pregnancyTests: List<PregnancyTest> = emptyList(),
+    onSavePregnancyTest: ((PregnancyTest?, String, String) -> Unit)? = null,
+    onDeletePregnancyTest: ((PregnancyTest) -> Unit)? = null
 ) {
     val coroutineScope = rememberCoroutineScope()
     val initialPage = 500
@@ -338,6 +361,16 @@ fun CalendarScreen(
     val fertileDates by cycleTracker.fertileDates.collectAsState()
     
     var selectedDate by remember { mutableStateOf<LocalDate?>(null) }
+    var showPregnancyTestForm by remember { mutableStateOf(false) }
+    var editingPregnancyTest by remember { mutableStateOf<PregnancyTest?>(null) }
+    var deletingPregnancyTest by remember { mutableStateOf<PregnancyTest?>(null) }
+
+    val visiblePregnancyTests = remember(pregnancyTests, isPartner, partnerPerms) {
+        if (isPartner && partnerPerms?.sharePregnancyTests != true) emptyList() else pregnancyTests
+    }
+    val testDatesSet = remember(visiblePregnancyTests) {
+        visiblePregnancyTests.map { it.date }.toSet()
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         CalendarHeader(
@@ -402,7 +435,7 @@ fun CalendarScreen(
                 } else {
                     periodGroups.filter { group ->
                         if (group.maxIntensity == 0) {
-                            group.dailyEntries.any { hasPermittedPartnerContent(it, partnerPerms) }
+                            group.dailyEntries.any { hasPermittedPartnerContent(it, partnerPerms, visiblePregnancyTests) }
                         } else {
                             true
                         }
@@ -412,11 +445,11 @@ fun CalendarScreen(
                 periodGroups
             }
         }
-        val dayLevelSharedEntries = remember(entries, isPartner, partnerPerms) {
+        val dayLevelSharedEntries = remember(entries, isPartner, partnerPerms, visiblePregnancyTests) {
             if (isPartner && partnerPerms?.shareCyclePhase != true &&
-                (partnerPerms?.shareSymptomsMoods == true || partnerPerms?.shareSexualActivity == true)
+                (partnerPerms?.shareSymptomsMoods == true || partnerPerms?.shareSexualActivity == true || partnerPerms?.sharePregnancyTests == true)
             ) {
-                entries.filter { hasPermittedPartnerContent(it, partnerPerms) }
+                entries.filter { hasPermittedPartnerContent(it, partnerPerms, visiblePregnancyTests) }
                     .sortedByDescending { it.date }
             } else {
                 emptyList()
@@ -443,6 +476,7 @@ fun CalendarScreen(
                 sexualActivityDates = sexualActivityDates,
                 symptomOnlyDates = zeroFlowDates,
                 zeroFlowDates = zeroFlowDates,
+                testDatesSet = testDatesSet,
                 selectedDate = selectedDate,
                 onDateSelected = { 
                     if (selectedDate == it) selectedDate = null else selectedDate = it 
@@ -476,10 +510,12 @@ fun CalendarScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (selectedDate != null) {
+                val selectedDateStr = selectedDate.toString()
                 val displayEntries = entries.filter { entry ->
-                    entry.date == selectedDate.toString() &&
-                        (!isPartner || hasPermittedPartnerContent(entry, partnerPerms))
+                    entry.date == selectedDateStr &&
+                        (!isPartner || hasPermittedPartnerContent(entry, partnerPerms, visiblePregnancyTests))
                 }
+                val selectedTests = visiblePregnancyTests.filter { it.date == selectedDateStr }
                 items(displayEntries) { entry ->
                     HistoryItem(
                         entry = entry,
@@ -489,7 +525,17 @@ fun CalendarScreen(
                         onDelete = { entry.id?.let { onDeleteEntry(it) } }
                     )
                 }
-                if (displayEntries.isEmpty()) {
+                pregnancyTestsItems(
+                    tests = selectedTests,
+                    isPartner = isPartner,
+                    showHeader = false,
+                    onEdit = { test ->
+                        editingPregnancyTest = test
+                        showPregnancyTestForm = true
+                    },
+                    onDelete = { test -> deletingPregnancyTest = test }
+                )
+                if (displayEntries.isEmpty() && selectedTests.isEmpty()) {
                     item {
                         Text("No logs for this date.", color = Color.Gray, modifier = Modifier.padding(16.dp))
                     }
@@ -523,6 +569,24 @@ fun CalendarScreen(
                                 text = if (periodEntry != null) "Edit Period / Symptoms" else "Log Period / Symptoms",
                                 style = MaterialTheme.typography.titleMedium
                             )
+                        }
+                    }
+
+                    if (onSavePregnancyTest != null) {
+                        item {
+                            OutlinedButton(
+                                onClick = {
+                                    editingPregnancyTest = null
+                                    showPregnancyTestForm = true
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(
+                                    text = AppStrings.get("log_pregnancy_test"),
+                                    color = LocalAppColors.current.primary
+                                )
+                            }
                         }
                     }
 
@@ -561,7 +625,14 @@ fun CalendarScreen(
                         onDelete = {}
                     )
                 }
-                if (dayLevelSharedEntries.isEmpty()) {
+                pregnancyTestsItems(
+                    tests = visiblePregnancyTests,
+                    isPartner = true,
+                    showHeader = true,
+                    onEdit = {},
+                    onDelete = {}
+                )
+                if (dayLevelSharedEntries.isEmpty() && visiblePregnancyTests.isEmpty()) {
                     item {
                         Text("No shared logs found.", color = Color.Gray, modifier = Modifier.padding(16.dp))
                     }
@@ -594,7 +665,17 @@ fun CalendarScreen(
                         }
                     )
                 }
-                if (groups.isEmpty()) {
+                pregnancyTestsItems(
+                    tests = visiblePregnancyTests,
+                    isPartner = isPartner,
+                    showHeader = true,
+                    onEdit = { test ->
+                        editingPregnancyTest = test
+                        showPregnancyTestForm = true
+                    },
+                    onDelete = { test -> deletingPregnancyTest = test }
+                )
+                if (groups.isEmpty() && visiblePregnancyTests.isEmpty()) {
                     item {
                         Text(
                             if (isPartner) "No shared logs found." else "No period logs found.",
@@ -606,9 +687,76 @@ fun CalendarScreen(
             }
         }
     }
+
+    if (showPregnancyTestForm && !isPartner && onSavePregnancyTest != null) {
+        val initialDate = editingPregnancyTest?.date?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+            ?: selectedDate
+            ?: Clock.System.todayIn(TimeZone.currentSystemDefault())
+        PregnancyTestFormDialog(
+            initialDate = initialDate,
+            initialResult = editingPregnancyTest?.result ?: "Negative",
+            isEditing = editingPregnancyTest != null,
+            strings = AppStrings,
+            onDismiss = {
+                showPregnancyTestForm = false
+                editingPregnancyTest = null
+            },
+            onSave = { newDate, newResult ->
+                onSavePregnancyTest(editingPregnancyTest, newDate, newResult)
+                showPregnancyTestForm = false
+                editingPregnancyTest = null
+            }
+        )
+    }
+
+    if (!isPartner && onDeletePregnancyTest != null) {
+        deletingPregnancyTest?.let { target ->
+            PregnancyTestDeleteConfirmDialog(
+                testDate = target.date,
+                strings = AppStrings,
+                onDismiss = { deletingPregnancyTest = null },
+                onConfirmDelete = {
+                    onDeletePregnancyTest(target)
+                    deletingPregnancyTest = null
+                }
+            )
+        }
+    }
 }
 
-private fun hasPermittedPartnerContent(entry: CycleEntry, perms: PartnerPermissions?): Boolean {
+private fun androidx.compose.foundation.lazy.LazyListScope.pregnancyTestsItems(
+    tests: List<PregnancyTest>,
+    isPartner: Boolean,
+    showHeader: Boolean,
+    onEdit: (PregnancyTest) -> Unit,
+    onDelete: (PregnancyTest) -> Unit
+) {
+    if (tests.isEmpty()) return
+    if (showHeader) {
+        item(key = "pt_section_header") {
+            Text(
+                text = AppStrings.get("pregnancy_test_label"),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+    }
+    items(tests, key = { "pt_${it.id}" }) { test ->
+        PregnancyTestItemCard(
+            test = test,
+            isPartner = isPartner,
+            strings = AppStrings,
+            onEdit = { onEdit(test) },
+            onDelete = { onDelete(test) }
+        )
+    }
+}
+
+private fun hasPermittedPartnerContent(
+    entry: CycleEntry,
+    perms: PartnerPermissions?,
+    pregnancyTests: List<PregnancyTest> = emptyList()
+): Boolean {
     if (perms == null) return false
     val hasPeriod = perms.shareCyclePhase && (entry.intensity ?: 0) > 0
     val hasSymptomsOrNotes = perms.shareSymptomsMoods && (
@@ -617,7 +765,8 @@ private fun hasPermittedPartnerContent(entry: CycleEntry, perms: PartnerPermissi
         (entry.painLevel ?: 0) > 0
     )
     val hasSexual = perms.shareSexualActivity && !entry.sexualRelations.isNullOrBlank()
-    return hasPeriod || hasSymptomsOrNotes || hasSexual
+    val hasPregnancyTest = perms.sharePregnancyTests && pregnancyTests.any { it.date == entry.date }
+    return hasPeriod || hasSymptomsOrNotes || hasSexual || hasPregnancyTest
 }
 
 data class PeriodGroup(
@@ -1005,6 +1154,7 @@ fun CalendarLegend(
     val showCyclePhase = !isPartner || (partnerPerms?.shareCyclePhase == true)
     val showSymptoms = !isPartner || (partnerPerms?.shareSymptomsMoods == true)
     val showSexual = !isPartner || (partnerPerms?.shareSexualActivity == true)
+    val showPregnancyTests = !isPartner || (partnerPerms?.sharePregnancyTests == true)
 
     FlowRow(
         modifier = Modifier
@@ -1072,6 +1222,21 @@ fun CalendarLegend(
                         contentDescription = null,
                         tint = Color(0xFFC62828),
                         modifier = Modifier.size(12.dp)
+                    )
+                }
+            )
+        }
+
+        if (showPregnancyTests) {
+            // 6. Pregnancy Test: subtle violet dot
+            LegendItem(
+                text = AppStrings.get("pregnancy_test_label"),
+                icon = {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(PregnancyTestIndicatorColor)
                     )
                 }
             )

@@ -141,7 +141,19 @@ object AppStrings {
         "recovery_backup_create_btn" to "Create Personal Backup File",
         "recovery_backup_change_btn" to "Change Personal Backup File",
         "recovery_backup_ready_label" to "Personal backup file linked & ready",
-        "recovery_restore_write_required" to "Please select a writable backup file in Google Drive (not read-only) so Bloom can continue backing up your account."
+        "recovery_restore_write_required" to "Please select a writable backup file in Google Drive (not read-only) so Bloom can continue backing up your account.",
+        "log_pregnancy_test" to "Log Pregnancy Test",
+        "edit_pregnancy_test_title" to "Edit Pregnancy Test",
+        "delete_pregnancy_test_title" to "Delete Pregnancy Test?",
+        "delete_pregnancy_test_body" to "Remove the pregnancy test recorded on %s? This will also update your synced backup.",
+        "pregnancy_test_label" to "Pregnancy Test",
+        "pregnancy_result_negative" to "Negative",
+        "pregnancy_result_positive" to "Positive",
+        "pregnancy_result_invalid" to "Invalid/Wrong",
+        "phase_unlogged_gap" to "Unlogged Gap",
+        "unlogged_gap_subtitle" to "No period logged recently — tap + to add a missing period",
+        "save" to "Save",
+        "delete" to "Delete"
     )
 
     private val es = mapOf(
@@ -284,7 +296,19 @@ object AppStrings {
         "recovery_backup_create_btn" to "Crear archivo de respaldo personal",
         "recovery_backup_change_btn" to "Cambiar archivo de respaldo personal",
         "recovery_backup_ready_label" to "Archivo de respaldo personal vinculado y listo",
-        "recovery_restore_write_required" to "Selecciona un archivo de respaldo con permiso de escritura en Google Drive (no de solo lectura) para que Bloom pueda seguir respaldando tu cuenta."
+        "recovery_restore_write_required" to "Selecciona un archivo de respaldo con permiso de escritura en Google Drive (no de solo lectura) para que Bloom pueda seguir respaldando tu cuenta.",
+        "log_pregnancy_test" to "Registrar prueba de embarazo",
+        "edit_pregnancy_test_title" to "Editar prueba de embarazo",
+        "delete_pregnancy_test_title" to "¿Eliminar prueba de embarazo?",
+        "delete_pregnancy_test_body" to "¿Eliminar la prueba de embarazo registrada el %s? Esto también actualizará tu copia sincronizada.",
+        "pregnancy_test_label" to "Prueba de embarazo",
+        "pregnancy_result_negative" to "Negativo",
+        "pregnancy_result_positive" to "Positivo",
+        "pregnancy_result_invalid" to "Inválido/Incorrecto",
+        "phase_unlogged_gap" to "Período sin registro",
+        "unlogged_gap_subtitle" to "No hay período registrado recientemente — toca + para añadir un período faltante",
+        "save" to "Guardar",
+        "delete" to "Eliminar"
     )
 
     private val fr = mapOf(
@@ -427,7 +451,19 @@ object AppStrings {
         "recovery_backup_create_btn" to "Créer un fichier de sauvegarde personnel",
         "recovery_backup_change_btn" to "Changer de fichier de sauvegarde personnel",
         "recovery_backup_ready_label" to "Fichier de sauvegarde personnel lié et prêt",
-        "recovery_restore_write_required" to "Veuillez sélectionner un fichier de sauvegarde accessible en écriture dans Google Drive (pas en lecture seule) afin que Bloom puisse continuer à sauvegarder votre compte."
+        "recovery_restore_write_required" to "Veuillez sélectionner un fichier de sauvegarde accessible en écriture dans Google Drive (pas en lecture seule) afin que Bloom puisse continuer à sauvegarder votre compte.",
+        "log_pregnancy_test" to "Enregistrer un test de grossesse",
+        "edit_pregnancy_test_title" to "Modifier le test de grossesse",
+        "delete_pregnancy_test_title" to "Supprimer le test de grossesse ?",
+        "delete_pregnancy_test_body" to "Supprimer le test de grossesse enregistré le %s ? Cela mettra également à jour votre sauvegarde synchronisée.",
+        "pregnancy_test_label" to "Test de grossesse",
+        "pregnancy_result_negative" to "Négatif",
+        "pregnancy_result_positive" to "Positif",
+        "pregnancy_result_invalid" to "Invalide/Erreur",
+        "phase_unlogged_gap" to "Période non enregistrée",
+        "unlogged_gap_subtitle" to "Aucune règle enregistrée récemment — appuyez sur + pour ajouter des règles manquantes",
+        "save" to "Enregistrer",
+        "delete" to "Supprimer"
     )
 
     private val pt = mapOf(
@@ -570,7 +606,19 @@ object AppStrings {
         "recovery_backup_create_btn" to "Criar arquivo de backup pessoal",
         "recovery_backup_change_btn" to "Alterar arquivo de backup pessoal",
         "recovery_backup_ready_label" to "Arquivo de backup pessoal vinculado e pronto",
-        "recovery_restore_write_required" to "Selecione um arquivo de backup gravável no Google Drive (não somente leitura) para que o Bloom possa continuar fazendo backup da sua conta."
+        "recovery_restore_write_required" to "Selecione um arquivo de backup gravável no Google Drive (não somente leitura) para que o Bloom possa continuar fazendo backup da sua conta.",
+        "log_pregnancy_test" to "Registrar teste de gravidez",
+        "edit_pregnancy_test_title" to "Editar teste de gravidez",
+        "delete_pregnancy_test_title" to "Excluir teste de gravidez?",
+        "delete_pregnancy_test_body" to "Remover o teste de gravidez registrado em %s? Isso também atualizará seu backup sincronizado.",
+        "pregnancy_test_label" to "Teste de gravidez",
+        "pregnancy_result_negative" to "Negativo",
+        "pregnancy_result_positive" to "Positivo",
+        "pregnancy_result_invalid" to "Inválido/Incorreto",
+        "phase_unlogged_gap" to "Intervalo sem registro",
+        "unlogged_gap_subtitle" to "Nenhuma menstruação registrada recentemente — toque em + para adicionar uma menstruação ausente",
+        "save" to "Salvar",
+        "delete" to "Excluir"
     )
 
     private val de = mapOf(
@@ -702,7 +750,19 @@ object AppStrings {
         "recovery_backup_create_btn" to "Persönliche Backupdatei erstellen",
         "recovery_backup_change_btn" to "Persönliche Backupdatei ändern",
         "recovery_backup_ready_label" to "Persönliche Backupdatei verknüpft & bereit",
-        "recovery_restore_write_required" to "Bitte wählen Sie eine beschreibbare Backupdatei in Google Drive (nicht schreibgeschützt), damit Bloom Ihr Konto weiterhin sichern kann."
+        "recovery_restore_write_required" to "Bitte wählen Sie eine beschreibbare Backupdatei in Google Drive (nicht schreibgeschützt), damit Bloom Ihr Konto weiterhin sichern kann.",
+        "log_pregnancy_test" to "Schwangerschaftstest erfassen",
+        "edit_pregnancy_test_title" to "Schwangerschaftstest bearbeiten",
+        "delete_pregnancy_test_title" to "Schwangerschaftstest löschen?",
+        "delete_pregnancy_test_body" to "Den am %s erfassten Schwangerschaftstest entfernen? Dadurch wird auch Ihr synchronisiertes Backup aktualisiert.",
+        "pregnancy_test_label" to "Schwangerschaftstest",
+        "pregnancy_result_negative" to "Negativ",
+        "pregnancy_result_positive" to "Positiv",
+        "pregnancy_result_invalid" to "Ungültig/Fehlerhaft",
+        "phase_unlogged_gap" to "Nicht erfasste Lücke",
+        "unlogged_gap_subtitle" to "Kürzlich keine Periode erfasst — tippen Sie auf +, um eine fehlende Periode hinzuzufügen",
+        "save" to "Speichern",
+        "delete" to "Löschen"
     )
 
     private val it = mapOf(
@@ -834,7 +894,19 @@ object AppStrings {
         "recovery_backup_create_btn" to "Crea file di backup personale",
         "recovery_backup_change_btn" to "Cambia file di backup personale",
         "recovery_backup_ready_label" to "File di backup personale collegato e pronto",
-        "recovery_restore_write_required" to "Seleziona un file di backup scrivibile su Google Drive (non di sola lettura) affinché Bloom possa continuare a eseguire il backup del tuo account."
+        "recovery_restore_write_required" to "Seleziona un file di backup scrivibile su Google Drive (non di sola lettura) affinché Bloom possa continuare a eseguire il backup del tuo account.",
+        "log_pregnancy_test" to "Registra test di gravidanza",
+        "edit_pregnancy_test_title" to "Modifica test di gravidanza",
+        "delete_pregnancy_test_title" to "Eliminare il test di gravidanza?",
+        "delete_pregnancy_test_body" to "Rimuovere il test di gravidanza registrato il %s? Verrà aggiornato anche il backup sincronizzato.",
+        "pregnancy_test_label" to "Test di gravidanza",
+        "pregnancy_result_negative" to "Negativo",
+        "pregnancy_result_positive" to "Positivo",
+        "pregnancy_result_invalid" to "Non valido/Errato",
+        "phase_unlogged_gap" to "Intervallo non registrato",
+        "unlogged_gap_subtitle" to "Nessun ciclo registrato di recente — tocca + per aggiungere un ciclo mancante",
+        "save" to "Salva",
+        "delete" to "Elimina"
     )
 
     private val ru = mapOf(
@@ -966,7 +1038,19 @@ object AppStrings {
         "recovery_backup_create_btn" to "Создать личный файл резервной копии",
         "recovery_backup_change_btn" to "Изменить личный файл резервной копии",
         "recovery_backup_ready_label" to "Личный файл резервной копии привязан и готов",
-        "recovery_restore_write_required" to "Выберите доступный для записи файл резервной копии на Google Диске (не только для чтения), чтобы Bloom мог продолжать резервное копирование вашего аккаунта."
+        "recovery_restore_write_required" to "Выберите доступный для записи файл резервной копии на Google Диске (не только для чтения), чтобы Bloom мог продолжать резервное копирование вашего аккаунта.",
+        "log_pregnancy_test" to "Записать тест на беременность",
+        "edit_pregnancy_test_title" to "Редактировать тест на беременность",
+        "delete_pregnancy_test_title" to "Удалить тест на беременность?",
+        "delete_pregnancy_test_body" to "Удалить тест на беременность, записанный %s? Это также обновит вашу синхронизированную резервную копию.",
+        "pregnancy_test_label" to "Тест на беременность",
+        "pregnancy_result_negative" to "Отрицательный",
+        "pregnancy_result_positive" to "Положительный",
+        "pregnancy_result_invalid" to "Недействительный/Ошибка",
+        "phase_unlogged_gap" to "Пропущенный период",
+        "unlogged_gap_subtitle" to "Недавно не было записей о менструации — нажмите +, чтобы добавить пропущенную",
+        "save" to "Сохранить",
+        "delete" to "Удалить"
     )
 
     private val hi = mapOf(
@@ -1098,7 +1182,19 @@ object AppStrings {
         "recovery_backup_create_btn" to "व्यक्तिगत बैकअप फ़ाइल बनाएं",
         "recovery_backup_change_btn" to "व्यक्तिगत बैकअप फ़ाइल बदलें",
         "recovery_backup_ready_label" to "व्यक्तिगत बैकअप फ़ाइल लिंक और तैयार है",
-        "recovery_restore_write_required" to "कृपया Google Drive में लिखने योग्य बैकअप फ़ाइल चुनें (केवल-पठनीय नहीं) ताकि Bloom आपके खाते का बैकअप जारी रख सके।"
+        "recovery_restore_write_required" to "कृपया Google Drive में लिखने योग्य बैकअप फ़ाइल चुनें (केवल-पठनीय नहीं) ताकि Bloom आपके खाते का बैकअप जारी रख सके।",
+        "log_pregnancy_test" to "गर्भावस्था परीक्षण दर्ज करें",
+        "edit_pregnancy_test_title" to "गर्भावस्था परीक्षण संपादित करें",
+        "delete_pregnancy_test_title" to "गर्भावस्था परीक्षण हटाएं?",
+        "delete_pregnancy_test_body" to "क्या %s को दर्ज किया गया गर्भावस्था परीक्षण हटाएं? इससे आपका सिंक किया गया बैकअप भी अपडेट हो जाएगा।",
+        "pregnancy_test_label" to "गर्भावस्था परीक्षण",
+        "pregnancy_result_negative" to "नकारात्मक",
+        "pregnancy_result_positive" to "सकारात्मक",
+        "pregnancy_result_invalid" to "अमान्य/गलत",
+        "phase_unlogged_gap" to "अदर्ज अंतराल",
+        "unlogged_gap_subtitle" to "हाल में कोई पीरियड दर्ज नहीं — छूटा हुआ पीरियड जोड़ने के लिए + टैप करें",
+        "save" to "सहेजें",
+        "delete" to "हटाएं"
     )
 
     private val ar = mapOf(
@@ -1230,7 +1326,19 @@ object AppStrings {
         "recovery_backup_create_btn" to "إنشاء ملف نسخ احتياطي شخصي",
         "recovery_backup_change_btn" to "تغيير ملف النسخ الاحتياطي الشخصي",
         "recovery_backup_ready_label" to "تم ربط ملف النسخ الاحتياطي الشخصي وهو جاهز",
-        "recovery_restore_write_required" to "يرجى اختيار ملف نسخ احتياطي قابل للكتابة في Google Drive (وليس للقراءة فقط) حتى يتمكن Bloom من متابعة نسخ حسابك احتياطياً."
+        "recovery_restore_write_required" to "يرجى اختيار ملف نسخ احتياطي قابل للكتابة في Google Drive (وليس للقراءة فقط) حتى يتمكن Bloom من متابعة نسخ حسابك احتياطياً.",
+        "log_pregnancy_test" to "تسجيل اختبار الحمل",
+        "edit_pregnancy_test_title" to "تعديل اختبار الحمل",
+        "delete_pregnancy_test_title" to "حذف اختبار الحمل؟",
+        "delete_pregnancy_test_body" to "هل تريد إزالة اختبار الحمل المسجل في %s؟ سيؤدي هذا أيضاً إلى تحديث النسخة الاحتياطية المتزامنة.",
+        "pregnancy_test_label" to "اختبار الحمل",
+        "pregnancy_result_negative" to "سلبي",
+        "pregnancy_result_positive" to "إيجابي",
+        "pregnancy_result_invalid" to "غير صالح/خاطئ",
+        "phase_unlogged_gap" to "فترة غير مسجلة",
+        "unlogged_gap_subtitle" to "لم يتم تسجيل دورة مؤخراً — اضغط على + لإضافة دورة مفقودة",
+        "save" to "حفظ",
+        "delete" to "حذف"
     )
 
     private val ja = mapOf(
@@ -1362,7 +1470,19 @@ object AppStrings {
         "recovery_backup_create_btn" to "個人用バックアップファイルを作成",
         "recovery_backup_change_btn" to "個人用バックアップファイルを変更",
         "recovery_backup_ready_label" to "個人用バックアップファイル連携済み",
-        "recovery_restore_write_required" to "アカウントのバックアップを継続できるよう、Googleドライブで読み取り専用ではない書き込み可能なバックアップファイルを選択してください。"
+        "recovery_restore_write_required" to "アカウントのバックアップを継続できるよう、Googleドライブで読み取り専用ではない書き込み可能なバックアップファイルを選択してください。",
+        "log_pregnancy_test" to "妊娠検査を記録",
+        "edit_pregnancy_test_title" to "妊娠検査を編集",
+        "delete_pregnancy_test_title" to "妊娠検査を削除しますか？",
+        "delete_pregnancy_test_body" to "%s に記録された妊娠検査を削除しますか？同期されたバックアップも更新されます。",
+        "pregnancy_test_label" to "妊娠検査",
+        "pregnancy_result_negative" to "陰性",
+        "pregnancy_result_positive" to "陽性",
+        "pregnancy_result_invalid" to "無効/エラー",
+        "phase_unlogged_gap" to "未記録の空白期間",
+        "unlogged_gap_subtitle" to "最近の生理記録がありません — + をタップして不足分を追加",
+        "save" to "保存",
+        "delete" to "削除"
     )
 
     private val zh = mapOf(
@@ -1494,7 +1614,19 @@ object AppStrings {
         "recovery_backup_create_btn" to "创建个人备份文件",
         "recovery_backup_change_btn" to "更改个人备份文件",
         "recovery_backup_ready_label" to "个人备份文件已链接并就绪",
-        "recovery_restore_write_required" to "请在 Google Drive 中选择可写入的备份文件（非只读），以便 Bloom 继续备份您的账户。"
+        "recovery_restore_write_required" to "请在 Google Drive 中选择可写入的备份文件（非只读），以便 Bloom 继续备份您的账户。",
+        "log_pregnancy_test" to "记录验孕结果",
+        "edit_pregnancy_test_title" to "编辑验孕记录",
+        "delete_pregnancy_test_title" to "删除验孕记录？",
+        "delete_pregnancy_test_body" to "确定要删除 %s 记录的验孕结果吗？这也会更新您的同步备份。",
+        "pregnancy_test_label" to "验孕记录",
+        "pregnancy_result_negative" to "阴性",
+        "pregnancy_result_positive" to "阳性",
+        "pregnancy_result_invalid" to "无效/错误",
+        "phase_unlogged_gap" to "未记录空白期",
+        "unlogged_gap_subtitle" to "近期未记录经期 — 点击 + 添加漏记的经期",
+        "save" to "保存",
+        "delete" to "删除"
     )
 
     private val translations = mapOf(
