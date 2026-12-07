@@ -14,10 +14,16 @@ class SafDocumentActions(
 expect fun rememberSafDocumentLauncher(
     onFileCreated: (String) -> Unit,
     onFileOpened: (String) -> Unit,
-    storage: SecureStorageManager? = null
+    storage: SecureStorageManager? = null,
+    persistToStorage: Boolean = true
 ): SafDocumentActions
 
 @Composable
 expect fun rememberSyncBlobClient(
+    storage: SecureStorageManager
+): SyncBlobClient
+
+@Composable
+expect fun rememberRecoveryBlobClient(
     storage: SecureStorageManager
 ): SyncBlobClient

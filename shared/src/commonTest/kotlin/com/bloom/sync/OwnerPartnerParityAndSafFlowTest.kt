@@ -46,7 +46,9 @@ class OwnerPartnerParityAndSafFlowTest {
         private var secretKey: ByteArray? = null,
         private var syncRole: SyncRole = SyncRole.NONE,
         private var safUri: String? = null,
-        private var providerMode: SyncProviderMode = SyncProviderMode.SAF_FILE
+        private var providerMode: SyncProviderMode = SyncProviderMode.SAF_FILE,
+        private var recoverySecretKey: ByteArray? = null,
+        private var recoverySafUri: String? = null
     ) : SyncKeyValueStore {
         private var pinHash: ByteArray? = null
         private var masterKey: ByteArray? = null
@@ -79,11 +81,15 @@ class OwnerPartnerParityAndSafFlowTest {
                 targetSyncId = null
                 secretKey = null
                 safUri = null
+                recoverySecretKey = null
+                recoverySafUri = null
                 syncRole = SyncRole.NONE
             }
             override fun saveDerivationSalt(salt: ByteArray) { derivationSalt = salt.copyOf() }
             override fun saveSyncSecretKey(key: ByteArray) { secretKey = key.copyOf() }
             override fun saveSafFileUri(uri: String?) { safUri = uri }
+            override fun saveRecoverySecretKey(key: ByteArray) { recoverySecretKey = key.copyOf() }
+            override fun saveRecoverySafUri(uri: String?) { recoverySafUri = uri }
             override fun saveSyncProviderMode(mode: SyncProviderMode) { providerMode = mode }
             override fun saveSyncRole(role: SyncRole) { syncRole = role }
         }
@@ -117,6 +123,10 @@ class OwnerPartnerParityAndSafFlowTest {
         override fun saveLastUploadedContentHash(hash: String?) { lastUploadedHash = hash }
         override fun getLastImportedVersion(): Long = lastImportedVersion
         override fun saveLastImportedVersion(version: Long) { lastImportedVersion = version }
+        override fun getRecoverySecretKey(): ByteArray? = recoverySecretKey?.copyOf()
+        override fun saveRecoverySecretKey(key: ByteArray) { recoverySecretKey = key.copyOf() }
+        override fun getRecoverySafUri(): String? = recoverySafUri
+        override fun saveRecoverySafUri(uri: String?) { recoverySafUri = uri }
     }
 
     private class InMemorySafDriveStore : SyncBlobClient {
@@ -182,10 +192,38 @@ class OwnerPartnerParityAndSafFlowTest {
         }
     }
 
+    private class TestCryptoWithIsolatedPermissions(
+        private val bridge: RustBridge
+    ) : SyncCryptoBridge {
+        var permissions: PartnerPermissions = PartnerPermissions()
+        override fun getPartnerPermissions(): PartnerPermissions = permissions
+        override fun savePartnerPermissions(permissions: PartnerPermissions) {
+            this.permissions = permissions
+        }
+        override fun generateRandomKey(): ByteArray = bridge.generateRandomKey()
+        override fun encryptForSync(payloadJson: String, sharedKeyBase64: String): String =
+            bridge.encryptForSync(payloadJson, sharedKeyBase64)
+        override fun decryptFromSync(encryptedBase64: String, sharedKeyBase64: String): String =
+            bridge.decryptFromSync(encryptedBase64, sharedKeyBase64)
+    }
+
+    private class RecordingSyncScheduler : SyncUploadScheduler {
+        var schedulePendingCount = 0
+        var cancelPendingCount = 0
+        var schedulePartnerPullCount = 0
+        var cancelPartnerPullCount = 0
+        override fun schedulePendingUpload() { schedulePendingCount++ }
+        override fun cancelPendingUpload() { cancelPendingCount++ }
+        override fun schedulePeriodicPartnerPull() { schedulePartnerPullCount++ }
+        override fun cancelPartnerPull() { cancelPartnerPullCount++ }
+    }
+
     private fun createOwnerSession(
         bridge: RustBridge,
         store: TestDeviceStore,
-        safUri: String
+        safUri: String,
+        userId: String = "owner-saf",
+        configurePartnerSync: Boolean = true
     ): Pair<SessionManager, ByteArray> {
         val session = SessionManager(bridge, store.asSessionStore())
         val key = bridge.generateRandomKey()
@@ -193,13 +231,17 @@ class OwnerPartnerParityAndSafFlowTest {
         val pinHash = bridge.generatePinHash("123456".encodeToByteArray())
         val masterKey = bridge.generateRandomKey()
         session.completeOnboarding(
-            userId = "owner-saf",
+            userId = userId,
             pinHash = pinHash,
             masterKey = masterKey,
             salt = salt,
             secretKey = key.copyOf(),
             safUri = safUri
         )
+        if (configurePartnerSync) {
+            store.saveSyncSecretKey(key.copyOf())
+            store.saveSafFileUri(safUri)
+        }
         assertTrue(session.state.value is SessionState.Unlocked)
         return session to key
     }
@@ -659,19 +701,340 @@ class OwnerPartnerParityAndSafFlowTest {
                 assertFalse(oldKey.contentEquals(rotatedKey))
 
                 assertFalse(partnerSync.manualRefresh(forceResync = true))
-                assertNotNull(partnerSync.syncWarning.value)
+                assertEquals("Partner access was revoked. Connect with a new Sync Code.", partnerSync.syncWarning.value)
+                assertNull(partnerStore.getSafFileUri())
 
                 val newCode = ownerSync.generateEphemeralPayload(SAF_SYNC_TARGET_ID)
                 val decodedNew = decodePairingCode(bridge, newCode, Clock.System.now().toEpochMilliseconds())
                 assertNotNull(decodedNew)
+                partnerStore.saveTargetSyncId(SAF_SYNC_TARGET_ID)
+                partnerStore.saveSafFileUri(safUri)
                 partnerStore.saveSyncSecretKey(decodedNew.first)
                 assertContentEquals(rotatedKey, decodedNew.first)
 
                 assertTrue(partnerSync.manualRefresh(forceResync = true))
-                awaitCondition { partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().size == 1 }
+                awaitCondition {
+                    partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().size == 1 &&
+                        partnerTracker.loggedDates.value.size == 15 &&
+                        partnerTracker.predictedDates.value.isNotEmpty()
+                }
                 assertEquals(ownerTracker.loggedDates.value, partnerTracker.loggedDates.value)
                 assertEquals(ownerTracker.predictedDates.value, partnerTracker.predictedDates.value)
                 assertEquals(ownerTracker.fertileDates.value, partnerTracker.fertileDates.value)
+            } finally {
+                ownerScope.cancel()
+                partnerScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun testOwnerRecoveryVault_unfilteredRestoreSurvivesDoublePartnerRevocationAndRejectsWrongUserId() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val ownerCrypto = TestCryptoWithIsolatedPermissions(bridge)
+            val partnerCrypto = TestCryptoWithIsolatedPermissions(bridge)
+            val recoveryBlobClient = InMemorySafDriveStore()
+            val partnerBlobClient = InMemorySafDriveStore()
+
+            val ownerDb = createInMemoryTestDatabase()
+            val ownerStore = TestDeviceStore()
+            val recoveryUri = "content://drive/owner_backup.bloom"
+            val partnerUri = "content://drive/partner_sync.bloom"
+            val (_, originalRecoveryKey) = createOwnerSession(
+                bridge = bridge,
+                store = ownerStore,
+                safUri = recoveryUri,
+                userId = "OWNER-777",
+                configurePartnerSync = false
+            )
+            val initialPartnerKey = bridge.generateRandomKey()
+            ownerStore.saveSyncSecretKey(initialPartnerKey.copyOf())
+            ownerStore.saveSafFileUri(partnerUri)
+
+            val restrictedPerms = PartnerPermissions(
+                shareCyclePhase = true,
+                shareFlowIntensity = true,
+                shareSymptomsMoods = false,
+                shareBirthControl = false,
+                sharePregnancyTests = false,
+                shareSexualActivity = false
+            )
+            ownerCrypto.savePartnerPermissions(restrictedPerms)
+
+            ownerDb.cycleQueries.insertEntry(
+                date = "2026-11-12",
+                intensity = 4,
+                notes = "Confidential doctor note",
+                sexualRelations = "protected",
+                painLevel = 7,
+                symptoms = "Cramps,Nausea"
+            )
+            ownerDb.cycleQueries.setBirthControlWithReminder("Combined Oral Pill", "08:30", true)
+            ownerDb.cycleQueries.insertPregnancyTest("2026-11-15", "Positive")
+            ownerDb.cycleQueries.insertReminder("Pill", "Daily", "08:30", "2026-11-16", true)
+            ownerDb.cycleQueries.insertReminder("Pregnancy Test", "Monthly", "09:00", "2026-11-20", true)
+
+            val ownerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val partnerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val ownerSync = SyncManager(
+                    database = ownerDb,
+                    rustBridge = ownerCrypto,
+                    storage = ownerStore,
+                    googleDriveManager = partnerBlobClient,
+                    scope = ownerScope,
+                    changeDebounceMs = 60_000L,
+                    recoveryBlobClient = recoveryBlobClient
+                )
+
+                // Upload writes filtered partner blob AND unfiltered recovery blob
+                assertNotNull(ownerSync.prepareAndUploadPayload())
+                assertEquals(1, partnerBlobClient.pushCount)
+                assertEquals(1, recoveryBlobClient.pushCount)
+                assertTrue(partnerBlobClient.currentBlob!!.startsWith(SYNC_ENVELOPE_PREFIX))
+                assertNotNull(recoveryBlobClient.currentBlob)
+
+                // Partner only receives permitted fields
+                val partnerDb = createInMemoryTestDatabase()
+                val partnerStore = TestDeviceStore(
+                    targetSyncId = SAF_SYNC_TARGET_ID,
+                    secretKey = initialPartnerKey.copyOf(),
+                    syncRole = SyncRole.PARTNER,
+                    safUri = partnerUri
+                )
+                val partnerSync = SyncManager(partnerDb, partnerCrypto, partnerStore, partnerBlobClient, partnerScope, changeDebounceMs = 60_000L)
+                assertTrue(partnerSync.manualRefresh())
+                val partnerEntries = partnerDb.cycleQueries.selectAllEntries().executeAsList()
+                assertEquals(1, partnerEntries.size)
+                assertNull(partnerEntries[0].notes)
+                assertNull(partnerEntries[0].symptoms)
+                assertNull(partnerEntries[0].painLevel)
+                assertNull(partnerEntries[0].sexualRelations)
+                assertNull(partnerDb.cycleQueries.getBirthControl().executeAsOneOrNull())
+                assertTrue(partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().isEmpty())
+                assertTrue(partnerDb.cycleQueries.selectAllReminders().executeAsList().isEmpty())
+
+                // Rotate partner key twice: recovery key must remain bit-for-bit identical
+                assertTrue(ownerSync.revokeAndRegenerate())
+                val keyAfterFirstRevoke = ownerStore.getSyncSecretKey()!!
+                assertFalse(initialPartnerKey.contentEquals(keyAfterFirstRevoke))
+                assertContentEquals(originalRecoveryKey, ownerStore.getRecoverySecretKey())
+
+                assertTrue(ownerSync.revokeAndRegenerate())
+                val keyAfterSecondRevoke = ownerStore.getSyncSecretKey()!!
+                assertFalse(keyAfterFirstRevoke.contentEquals(keyAfterSecondRevoke))
+                assertContentEquals(originalRecoveryKey, ownerStore.getRecoverySecretKey())
+
+                // Wrong userId guard: INTRUDER-999 cannot restore OWNER-777's backup
+                val intruderDb = createInMemoryTestDatabase()
+                val intruderStore = TestDeviceStore(
+                    userId = "INTRUDER-999",
+                    syncRole = SyncRole.OWNER,
+                    recoverySecretKey = originalRecoveryKey.copyOf(),
+                    recoverySafUri = recoveryUri
+                )
+                val intruderSync = SyncManager(
+                    database = intruderDb,
+                    rustBridge = TestCryptoWithIsolatedPermissions(bridge),
+                    storage = intruderStore,
+                    googleDriveManager = InMemorySafDriveStore(),
+                    scope = ownerScope,
+                    changeDebounceMs = 60_000L,
+                    recoveryBlobClient = recoveryBlobClient
+                )
+                assertFalse(intruderSync.restoreOwnerBackup())
+                assertEquals("Account ID does not match this backup file.", intruderSync.syncWarning.value)
+                assertTrue(intruderDb.cycleQueries.selectAllEntries().executeAsList().isEmpty())
+
+                // Simulate phone loss: new empty DB + OWNER-777 + original signup recoverySecretKey restores 100%
+                val restoredDb = createInMemoryTestDatabase()
+                val restoredStore = TestDeviceStore()
+                val restoredSession = SessionManager(bridge, restoredStore.asSessionStore())
+                restoredSession.completeOnboarding(
+                    userId = "OWNER-777",
+                    pinHash = bridge.generatePinHash("123456".encodeToByteArray()),
+                    masterKey = bridge.generateRandomKey(),
+                    salt = bridge.generateRandomKey(),
+                    isRestore = true,
+                    secretKey = originalRecoveryKey.copyOf(),
+                    safUri = recoveryUri
+                )
+                val restoredCrypto = TestCryptoWithIsolatedPermissions(bridge)
+                val restoredSync = SyncManager(
+                    database = restoredDb,
+                    rustBridge = restoredCrypto,
+                    storage = restoredStore,
+                    googleDriveManager = InMemorySafDriveStore(),
+                    scope = ownerScope,
+                    changeDebounceMs = 60_000L,
+                    recoveryBlobClient = recoveryBlobClient
+                )
+                assertTrue(restoredSync.restoreOwnerBackup())
+                assertNull(restoredSync.syncWarning.value)
+
+                val restoredEntries = restoredDb.cycleQueries.selectAllEntries().executeAsList()
+                assertEquals(1, restoredEntries.size)
+                assertEquals("Confidential doctor note", restoredEntries[0].notes)
+                assertEquals("Cramps,Nausea", restoredEntries[0].symptoms)
+                assertEquals(7, restoredEntries[0].painLevel)
+                assertEquals("protected", restoredEntries[0].sexualRelations)
+                assertEquals(4, restoredEntries[0].intensity)
+
+                val restoredBc = restoredDb.cycleQueries.getBirthControl().executeAsOneOrNull()
+                assertNotNull(restoredBc)
+                assertEquals("Combined Oral Pill", restoredBc.type)
+                assertEquals("08:30", restoredBc.reminderTime)
+                assertEquals(true, restoredBc.isActive)
+
+                val restoredTests = restoredDb.cycleQueries.selectAllPregnancyTests().executeAsList()
+                assertEquals(1, restoredTests.size)
+                assertEquals("Positive", restoredTests[0].result)
+
+                val restoredReminders = restoredDb.cycleQueries.selectAllReminders().executeAsList()
+                assertEquals(2, restoredReminders.size)
+                assertEquals(restrictedPerms, restoredCrypto.getPartnerPermissions())
+            } finally {
+                ownerScope.cancel()
+                partnerScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun testSoloOwnerCloudBackup_succeedsWithoutPartnerSafUri_forManualAndReactiveObserveChanges() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val crypto = TestCryptoWithIsolatedPermissions(bridge)
+            val partnerBlobClient = InMemorySafDriveStore()
+            val recoveryBlobClient = InMemorySafDriveStore()
+            val ownerDb = createInMemoryTestDatabase()
+            val ownerStore = TestDeviceStore()
+            val recoveryUri = "content://drive/solo_owner_backup.bloom"
+
+            createOwnerSession(
+                bridge = bridge,
+                store = ownerStore,
+                safUri = recoveryUri,
+                userId = "SOLO-OWNER-1",
+                configurePartnerSync = false
+            )
+            assertNull(ownerStore.getSafFileUri())
+            assertNull(ownerStore.getSyncSecretKey())
+
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val syncManager = SyncManager(
+                    database = ownerDb,
+                    rustBridge = crypto,
+                    storage = ownerStore,
+                    googleDriveManager = partnerBlobClient,
+                    scope = scope,
+                    changeDebounceMs = 60L,
+                    recoveryBlobClient = recoveryBlobClient
+                )
+
+                ownerDb.cycleQueries.insertEntry("2026-11-18", 3, "Solo manual backup", null, 2, "Cramps")
+                val result = syncManager.prepareAndUploadPayload()
+                assertEquals("saf_recovery_blob", result)
+                assertEquals(1, recoveryBlobClient.pushCount)
+                assertEquals(0, partnerBlobClient.pushCount)
+                assertFalse(ownerStore.hasPendingSyncUpload())
+                assertNull(syncManager.syncWarning.value)
+
+                // Reactive observeChanges() path also uploads to recoveryBlobClient without partner SAF URI
+                ownerDb.cycleQueries.insertEntry("2026-11-19", 2, "Solo reactive backup", null, 1, null)
+                awaitCondition(timeoutMs = 3_000L) {
+                    recoveryBlobClient.pushCount == 2 &&
+                        !ownerStore.hasPendingSyncUpload() &&
+                        !syncManager.hasPendingChangesForTest()
+                }
+                assertEquals(0, partnerBlobClient.pushCount)
+                assertNull(syncManager.syncWarning.value)
+            } finally {
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun testPartnerSafRevocation_keyIdMismatchWipesDbCredentialsAndCancelsPartnerPull() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val ownerCrypto = TestCryptoWithIsolatedPermissions(bridge)
+            val partnerCrypto = TestCryptoWithIsolatedPermissions(bridge)
+            val sharedSafClient = InMemorySafDriveStore()
+            val partnerUri = "content://drive/shared_partner_sync.bloom"
+
+            val ownerDb = createInMemoryTestDatabase()
+            val ownerStore = TestDeviceStore()
+            val (_, initialPartnerKey) = createOwnerSession(bridge, ownerStore, partnerUri)
+            ownerCrypto.savePartnerPermissions(
+                PartnerPermissions(
+                    shareCyclePhase = true,
+                    shareFlowIntensity = true,
+                    shareSymptomsMoods = true,
+                    shareBirthControl = true,
+                    sharePregnancyTests = true,
+                    shareSexualActivity = true
+                )
+            )
+            ownerDb.cycleQueries.insertEntry("2026-11-01", 4, "Synced entry", "protected", 3, "Cramps")
+            ownerDb.cycleQueries.setBirthControlWithReminder("Mini-Pill", "21:00", true)
+            ownerDb.cycleQueries.insertPregnancyTest("2026-11-05", "Negative")
+            ownerDb.cycleQueries.insertReminder("Pill", "Daily", "21:00", "2026-11-06", true)
+
+            val partnerDb = createInMemoryTestDatabase()
+            val partnerStore = TestDeviceStore(
+                targetSyncId = SAF_SYNC_TARGET_ID,
+                secretKey = initialPartnerKey.copyOf(),
+                syncRole = SyncRole.PARTNER,
+                safUri = partnerUri
+            )
+            val partnerScheduler = RecordingSyncScheduler()
+
+            val ownerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val partnerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val ownerSync = SyncManager(ownerDb, ownerCrypto, ownerStore, sharedSafClient, ownerScope, changeDebounceMs = 60_000L)
+                val partnerSync = SyncManager(
+                    database = partnerDb,
+                    rustBridge = partnerCrypto,
+                    storage = partnerStore,
+                    googleDriveManager = sharedSafClient,
+                    scope = partnerScope,
+                    backgroundSyncScheduler = partnerScheduler,
+                    changeDebounceMs = 60_000L
+                )
+
+                assertEquals(SAF_SYNC_TARGET_ID, ownerSync.prepareAndUploadPayload())
+                assertTrue(partnerSync.manualRefresh())
+                assertTrue(partnerDb.cycleQueries.selectAllEntries().executeAsList().isNotEmpty())
+                assertNotNull(partnerDb.cycleQueries.getBirthControl().executeAsOneOrNull())
+                assertTrue(partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().isNotEmpty())
+                assertTrue(partnerDb.cycleQueries.selectAllReminders().executeAsList().isNotEmpty())
+
+                val oldKeyId = computeSyncKeyId(initialPartnerKey)
+                assertTrue(ownerSync.revokeAndRegenerate())
+                val newKey = ownerStore.getSyncSecretKey()!!
+                val newKeyId = computeSyncKeyId(newKey)
+                assertNotEquals(oldKeyId, newKeyId)
+                assertEquals(newKeyId, unwrapSyncEnvelope(sharedSafClient.currentBlob!!).first)
+
+                // Partner detects remoteKeyId != localKeyId -> deterministic wipe across DB, keys, URI & scheduler
+                assertFalse(partnerSync.manualRefresh())
+                assertTrue(partnerDb.cycleQueries.selectAllEntries().executeAsList().isEmpty())
+                assertNull(partnerDb.cycleQueries.getBirthControl().executeAsOneOrNull())
+                assertTrue(partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().isEmpty())
+                assertTrue(partnerDb.cycleQueries.selectAllReminders().executeAsList().isEmpty())
+                assertTrue(partnerStore.getSyncSecretKey()?.isEmpty() == true)
+                assertNull(partnerStore.getSafFileUri())
+                assertEquals("", partnerStore.getTargetSyncId())
+                assertTrue(partnerScheduler.cancelPartnerPullCount >= 1)
+                assertEquals("Partner access was revoked. Connect with a new Sync Code.", partnerSync.syncWarning.value)
             } finally {
                 ownerScope.cancel()
                 partnerScope.cancel()

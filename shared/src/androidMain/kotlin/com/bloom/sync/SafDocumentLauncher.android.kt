@@ -69,12 +69,14 @@ private fun checkSafUriPermission(
 actual fun rememberSafDocumentLauncher(
     onFileCreated: (String) -> Unit,
     onFileOpened: (String) -> Unit,
-    storage: SecureStorageManager?
+    storage: SecureStorageManager?,
+    persistToStorage: Boolean
 ): SafDocumentActions {
     val context = LocalContext.current
     val currentOnFileCreated by rememberUpdatedState(onFileCreated)
     val currentOnFileOpened by rememberUpdatedState(onFileOpened)
     val currentStorage by rememberUpdatedState(storage)
+    val currentPersistToStorage by rememberUpdatedState(persistToStorage)
 
     val createLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -90,7 +92,9 @@ actual fun rememberSafDocumentLauncher(
                 }
             },
             onUriPersisted = { persistedUri ->
-                currentStorage?.saveSafFileUri(persistedUri)
+                if (currentPersistToStorage) {
+                    currentStorage?.saveSafFileUri(persistedUri)
+                }
                 currentOnFileCreated(persistedUri)
             }
         )
@@ -166,5 +170,15 @@ actual fun rememberSyncBlobClient(
     val context = LocalContext.current
     return remember(context, storage) {
         SafBlobClient(context.applicationContext) { storage.getSafFileUri() }
+    }
+}
+
+@Composable
+actual fun rememberRecoveryBlobClient(
+    storage: SecureStorageManager
+): SyncBlobClient {
+    val context = LocalContext.current
+    return remember(context, storage) {
+        SafBlobClient(context.applicationContext) { storage.getRecoverySafUri() }
     }
 }

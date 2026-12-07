@@ -54,6 +54,10 @@ class SyncWorkerCoordinator(private val context: Context, private val tag: Strin
         return SafBlobClient(context) { storage.getSafFileUri() }
     }
 
+    private fun createRecoveryBlobClient(storage: SecureStorageManager): SyncBlobClient {
+        return SafBlobClient(context) { storage.getRecoverySafUri() }
+    }
+
     private fun classifySyncWorkerFailure(e: Exception): ListenableWorker.Result {
         return when (e) {
             is SafAccessLostException -> {
@@ -83,12 +87,14 @@ class SyncWorkerCoordinator(private val context: Context, private val tag: Strin
         val (openedDriver, database) = createDatabase(DriverFactory(context), storage)
         val rustBridge = setupRustBridge(storage)
         val blobClient = createSafBlobClient(storage)
+        val recoveryClient = createRecoveryBlobClient(storage)
         val manager = SyncManager(
             database = database,
             rustBridge = rustBridge,
             storage = storage,
             googleDriveManager = blobClient,
-            backgroundSyncScheduler = backgroundSyncScheduler
+            backgroundSyncScheduler = backgroundSyncScheduler,
+            recoveryBlobClient = recoveryClient
         )
         return openedDriver to manager
     }

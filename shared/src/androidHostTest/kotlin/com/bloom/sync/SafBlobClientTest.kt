@@ -285,4 +285,62 @@ class SafBlobClientTest {
         assertEquals(5 * 1024 * 1024, MAX_SAF_BLOB_BYTES)
         assertTrue(SecurityException("revoked").let { SafAccessLostException("lost", it).cause is SecurityException })
     }
+
+    @Test
+    fun testHandleSafPickerResult_trimsValidUriRejectsBlankAndHandlesTotalPermissionDenial() {
+        val cleanUri = "content://com.google.android.apps.docs.storage/document/owner%3Atrimmed"
+        var authFlowActive = true
+        var persistedUri: String? = null
+
+        // Leading/trailing whitespace is trimmed before persisting
+        val trimmedResult = handleSafPickerResult(
+            uriString = "  $cleanUri  ",
+            selfPackageName = "com.bloom.android",
+            requireWrite = true,
+            setAuthFlowActive = { authFlowActive = it },
+            takePersistablePermission = {},
+            onUriPersisted = { persistedUri = it }
+        )
+        assertEquals(cleanUri, trimmedResult)
+        assertEquals(cleanUri, persistedUri)
+        assertFalse(authFlowActive)
+
+        // Blank string is rejected cleanly without requesting permission
+        var permissionCalled = false
+        persistedUri = null
+        authFlowActive = true
+        val blankResult = handleSafPickerResult(
+            uriString = "   ",
+            selfPackageName = "com.bloom.android",
+            requireWrite = false,
+            setAuthFlowActive = { authFlowActive = it },
+            takePersistablePermission = { permissionCalled = true },
+            onUriPersisted = { persistedUri = it }
+        )
+        assertNull(blankResult)
+        assertFalse(authFlowActive)
+        assertFalse(permissionCalled)
+        assertNull(persistedUri)
+
+        // When requireWrite=false and BOTH RW and RO persistable grants fail, returns null and skips persist
+        authFlowActive = true
+        val attempts = mutableListOf<Int>()
+        val deniedResult = handleSafPickerResult(
+            uriString = cleanUri,
+            selfPackageName = "com.bloom.android",
+            requireWrite = false,
+            setAuthFlowActive = { authFlowActive = it },
+            takePersistablePermission = { flags ->
+                attempts.add(flags)
+                throw SecurityException("All persistable grants denied")
+            },
+            onUriPersisted = { persistedUri = it }
+        )
+        assertNull(deniedResult)
+        assertFalse(authFlowActive)
+        assertNull(persistedUri)
+        assertEquals(2, attempts.size)
+        assertFalse(grantPersistableSafPermission(requireWrite = false) { throw SecurityException("denied") })
+        assertTrue(grantPersistableSafPermission(requireWrite = true) {})
+    }
 }

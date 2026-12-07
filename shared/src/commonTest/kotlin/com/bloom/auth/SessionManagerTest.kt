@@ -16,6 +16,8 @@ class SessionManagerTest {
         var cleared = false
         var savedSyncSecretKey: ByteArray? = null
         var savedSafFileUri: String? = null
+        var savedRecoverySecretKey: ByteArray? = null
+        var savedRecoverySafUri: String? = null
         var savedSyncProviderMode: SyncProviderMode? = null
         var savedSyncRole: SyncRole? = null
 
@@ -37,12 +39,16 @@ class SessionManagerTest {
             _masterKey = null
             savedSyncSecretKey = null
             savedSafFileUri = null
+            savedRecoverySecretKey = null
+            savedRecoverySafUri = null
             savedSyncProviderMode = null
             savedSyncRole = null
         }
         override fun saveDerivationSalt(salt: ByteArray) {}
         override fun saveSyncSecretKey(key: ByteArray) { savedSyncSecretKey = key.copyOf() }
         override fun saveSafFileUri(uri: String?) { savedSafFileUri = uri }
+        override fun saveRecoverySecretKey(key: ByteArray) { savedRecoverySecretKey = key.copyOf() }
+        override fun saveRecoverySafUri(uri: String?) { savedRecoverySafUri = uri }
         override fun saveSyncProviderMode(mode: SyncProviderMode) { savedSyncProviderMode = mode }
         override fun saveSyncRole(role: SyncRole) { savedSyncRole = role }
     }
@@ -167,12 +173,111 @@ class SessionManagerTest {
 
         assertEquals(SessionState.Unlocked(isPartner = false, justRestored = true), sessionManager.state.value)
         assertEquals("saf_owner", storage.getUserId())
-        assertEquals(safUri, storage.savedSafFileUri)
+        assertEquals(safUri, storage.savedRecoverySafUri)
+        assertNull(storage.savedSafFileUri, "Owner onboarding must not touch partner safFileUri")
         assertEquals(SyncProviderMode.SAF_FILE, storage.savedSyncProviderMode)
         assertEquals(SyncRole.OWNER, storage.savedSyncRole)
-        assertNotNull(storage.savedSyncSecretKey)
-        assertContentEquals(expectedKey, storage.savedSyncSecretKey)
+        assertNotNull(storage.savedRecoverySecretKey)
+        assertContentEquals(expectedKey, storage.savedRecoverySecretKey)
+        assertNull(storage.savedSyncSecretKey, "Owner onboarding must not touch partner syncSecretKey")
         assertTrue(secretKey.all { it == 0.toByte() }, "Passed secretKey buffer must be zeroed")
+    }
+
+    @Test
+    fun testCompleteOnboarding_ownerSlotIsolationDoesNotTouchPartnerSyncSlots() {
+        val storage = FakeSecureStorageManager()
+        val sessionManager = SessionManager(
+            lockDatabaseAction = {},
+            sessionStore = storage
+        )
+        val pinHash = ByteArray(32) { 1 }
+        val masterKey = ByteArray(32) { 2 }
+        val salt = ByteArray(16) { 3 }
+        val recoveryKey = ByteArray(32) { 7 }
+        val expectedRecoveryKey = recoveryKey.copyOf()
+        val recoveryUri = "content://drive/owner_backup.bloom"
+
+        sessionManager.completeOnboarding(
+            userId = "OWNER-777",
+            pinHash = pinHash,
+            masterKey = masterKey,
+            salt = salt,
+            isRestore = false,
+            secretKey = recoveryKey,
+            safUri = recoveryUri,
+            isPartner = false,
+            targetSyncId = "should_be_ignored"
+        )
+
+        assertEquals(SessionState.Unlocked(isPartner = false, justRestored = false), sessionManager.state.value)
+        assertEquals("OWNER-777", storage.getUserId())
+        assertNull(storage.getTargetSyncId(), "Owner onboarding must not write targetSyncId")
+        assertEquals(SyncRole.OWNER, storage.savedSyncRole)
+        assertEquals(SyncProviderMode.SAF_FILE, storage.savedSyncProviderMode)
+        assertEquals(recoveryUri, storage.savedRecoverySafUri)
+        assertContentEquals(expectedRecoveryKey, storage.savedRecoverySecretKey)
+        assertNull(storage.savedSafFileUri)
+        assertNull(storage.savedSyncSecretKey)
+        assertTrue(recoveryKey.all { it == 0.toByte() })
+        assertTrue(pinHash.all { it == 0.toByte() })
+        assertTrue(masterKey.all { it == 0.toByte() })
+        assertTrue(salt.all { it == 0.toByte() })
+    }
+
+    @Test
+    fun testCompleteOnboarding_partnerSlotIsolationDoesNotTouchOwnerRecoverySlots() {
+        val storage = FakeSecureStorageManager()
+        val sessionManager = SessionManager(
+            lockDatabaseAction = {},
+            sessionStore = storage
+        )
+        val pinHash = ByteArray(32) { 1 }
+        val masterKey = ByteArray(32) { 2 }
+        val salt = ByteArray(16) { 3 }
+        val partnerKey = ByteArray(32) { 9 }
+        val expectedPartnerKey = partnerKey.copyOf()
+        val partnerUri = "content://drive/partner_sync.bloom"
+
+        sessionManager.completeOnboarding(
+            userId = "ignored_owner_user",
+            pinHash = pinHash,
+            masterKey = masterKey,
+            salt = salt,
+            isRestore = false,
+            secretKey = partnerKey,
+            safUri = partnerUri,
+            isPartner = true,
+            targetSyncId = "PARTNER-SYNC-42"
+        )
+
+        assertEquals(SessionState.Unlocked(isPartner = true), sessionManager.state.value)
+        assertNull(storage.getUserId(), "Partner onboarding must clear/null userId")
+        assertEquals("PARTNER-SYNC-42", storage.getTargetSyncId())
+        assertEquals(SyncRole.PARTNER, storage.savedSyncRole)
+        assertEquals(SyncProviderMode.SAF_FILE, storage.savedSyncProviderMode)
+        assertEquals(partnerUri, storage.savedSafFileUri)
+        assertContentEquals(expectedPartnerKey, storage.savedSyncSecretKey)
+        assertNull(storage.savedRecoverySafUri, "Partner onboarding must not touch owner recoverySafUri")
+        assertNull(storage.savedRecoverySecretKey, "Partner onboarding must not touch owner recoverySecretKey")
+        assertTrue(partnerKey.all { it == 0.toByte() })
+
+        // Blank targetSyncId & userId falls back to SAF_SYNC_TARGET_ID
+        val fallbackStorage = FakeSecureStorageManager()
+        val fallbackSession = SessionManager(lockDatabaseAction = {}, sessionStore = fallbackStorage)
+        fallbackSession.completeOnboarding(
+            userId = "  ",
+            pinHash = ByteArray(32) { 4 },
+            masterKey = ByteArray(32) { 5 },
+            salt = ByteArray(0),
+            secretKey = ByteArray(32) { 6 },
+            safUri = partnerUri,
+            isPartner = true,
+            targetSyncId = "  "
+        )
+        assertEquals(SAF_SYNC_TARGET_ID, fallbackStorage.getTargetSyncId())
+        assertEquals(SyncRole.PARTNER, fallbackStorage.savedSyncRole)
+        assertNull(fallbackStorage.savedRecoverySafUri)
+        assertNull(fallbackStorage.savedRecoverySecretKey)
     }
 
     @Test

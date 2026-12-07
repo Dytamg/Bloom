@@ -26,8 +26,6 @@ import com.bloom.ffi.RustBridge
 import com.bloom.storage.SecureStorageManager
 import com.bloom.sync.SAF_SYNC_TARGET_ID
 import com.bloom.sync.SafDocumentActions
-import com.bloom.sync.SyncProviderMode
-import com.bloom.sync.SyncRole
 import com.bloom.sync.rememberSafDocumentLauncher
 import com.bloom.ui.components.DriveMobileDataWalkthroughCard
 import com.bloom.utils.AppStrings
@@ -42,14 +40,19 @@ import kotlin.time.Clock
 
 private const val SYNC_CODE_EXPIRATION_MS = 86_400_000L // 24 hours
 
+private data class PendingPartnerConnect(
+    val targetFileId: String,
+    val secretKey: ByteArray?,
+    val safUri: String
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConnectPartnerScreen(
     rustBridge: RustBridge,
     storage: SecureStorageManager,
-    onIdEntered: (String, ByteArray?) -> Unit,
-    onBack: () -> Unit,
-    onProviderModeChanged: (SyncProviderMode) -> Unit = {}
+    onConnect: (targetFileId: String, secretKey: ByteArray?, safUri: String) -> Unit,
+    onBack: () -> Unit
 ) {
     val appColors = LocalAppColors.current
     val primaryColor = appColors.primary
@@ -58,20 +61,21 @@ fun ConnectPartnerScreen(
     var lockoutRemainingSeconds by remember { mutableStateOf(storage.getSyncCodeLockoutRemainingSeconds()) }
     var isLoading by remember { mutableStateOf(false) }
     var pendingSafKeyBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var pendingSafOnboarding by remember { mutableStateOf<Pair<String, ByteArray?>?>(null) }
+    var pendingTargetFileId by remember { mutableStateOf(SAF_SYNC_TARGET_ID) }
+    var pendingSafOnboarding by remember { mutableStateOf<PendingPartnerConnect?>(null) }
     val scope = rememberCoroutineScope()
 
     DisposableEffect(Unit) {
         onDispose {
             pendingSafKeyBytes?.fill(0)
-            pendingSafOnboarding?.second?.fill(0)
+            pendingSafOnboarding?.secretKey?.fill(0)
         }
     }
 
     LaunchedEffect(pendingSafOnboarding) {
         val pending = pendingSafOnboarding ?: return@LaunchedEffect
         pendingSafOnboarding = null
-        onIdEntered(pending.first, pending.second)
+        onConnect(pending.targetFileId, pending.secretKey, pending.safUri)
     }
 
     val safActionsHolder = remember { arrayOfNulls<SafDocumentActions>(1) }
@@ -86,13 +90,14 @@ fun ConnectPartnerScreen(
             val keyForOnboarding = pendingSafKeyBytes
             pendingSafKeyBytes = null
             errorMessage = null
-            storage.saveSafFileUri(uri)
-            storage.saveSyncProviderMode(SyncProviderMode.SAF_FILE)
-            storage.saveSyncRole(SyncRole.PARTNER)
-            onProviderModeChanged(SyncProviderMode.SAF_FILE)
-            pendingSafOnboarding = SAF_SYNC_TARGET_ID to keyForOnboarding
+            pendingSafOnboarding = PendingPartnerConnect(
+                targetFileId = pendingTargetFileId,
+                secretKey = keyForOnboarding,
+                safUri = uri
+            )
         },
-        storage = storage
+        storage = storage,
+        persistToStorage = false
     )
     safActionsHolder[0] = safActions
 
@@ -127,7 +132,7 @@ fun ConnectPartnerScreen(
                         onClick = {
                             pendingSafKeyBytes?.fill(0)
                             pendingSafKeyBytes = null
-                            pendingSafOnboarding?.second?.fill(0)
+                            pendingSafOnboarding?.secretKey?.fill(0)
                             pendingSafOnboarding = null
                             onBack()
                         },
@@ -286,10 +291,16 @@ fun ConnectPartnerScreen(
                                             val keyBytes = withContext(Dispatchers.Default) {
                                                 Base64.Default.decode(encryptionKeyBase64)
                                             }
+                                            if (keyBytes.size != 32) {
+                                                keyBytes.fill(0)
+                                                recordFailedSyncAttempt(AppStrings.get("invalid_code"))
+                                                return@launch
+                                            }
                                             storage.resetSyncCodeFailedAttempts()
                                             lockoutRemainingSeconds = 0L
                                             pendingSafKeyBytes?.fill(0)
                                             pendingSafKeyBytes = keyBytes
+                                            pendingTargetFileId = fileId.ifBlank { SAF_SYNC_TARGET_ID }
                                             errorMessage = null
                                         } else {
                                             recordFailedSyncAttempt(AppStrings.get("expired_code"))

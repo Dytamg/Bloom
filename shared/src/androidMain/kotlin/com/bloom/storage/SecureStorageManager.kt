@@ -107,6 +107,22 @@ actual class SecureStorageManager(private val context: Context) {
         return getSecretBytes("sync_secret_key")
     }
 
+    actual fun saveRecoverySecretKey(key: ByteArray) {
+        saveSecretBytes("recovery_secret_key", key)
+    }
+
+    actual fun getRecoverySecretKey(): ByteArray? {
+        return getSecretBytes("recovery_secret_key")
+    }
+
+    actual fun saveRecoverySafUri(uri: String?) {
+        putOrRemoveString("recovery_saf_uri", uri)
+    }
+
+    actual fun getRecoverySafUri(): String? {
+        return sharedPreferences.getString("recovery_saf_uri", null)
+    }
+
     actual fun savePartnerEmail(email: String) {
         sharedPreferences.edit().putString("partner_email", email).commit()
     }

@@ -1,5 +1,11 @@
 package com.bloom.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -8,6 +14,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Warning
@@ -24,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bloom.storage.SecureStorageManager
+import com.bloom.sync.rememberSafDocumentLauncher
 import com.bloom.utils.AppStrings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,14 +44,21 @@ fun RecoveryKeyWarningScreen(
     userId: String,
     recoveryKeyBase64: String,
     storage: SecureStorageManager,
-    onConfirmed: () -> Unit
+    onConfirmed: (String?) -> Unit
 ) {
     var hasSaved by remember { mutableStateOf(false) }
     var showCopiedId by remember { mutableStateOf(false) }
     var showCopiedKey by remember { mutableStateOf(false) }
+    var selectedBackupUri by remember { mutableStateOf<String?>(null) }
     val appColors = LocalAppColors.current
     val primaryColor = appColors.primary
     val scope = rememberCoroutineScope()
+    val safLauncher = rememberSafDocumentLauncher(
+        onFileCreated = { selectedBackupUri = it },
+        onFileOpened = { selectedBackupUri = it },
+        storage = storage,
+        persistToStorage = false
+    )
 
     val copyWithAutoClear: (String, (Boolean) -> Unit) -> Unit = { secret, setCopied ->
         storage.copyToClipboardSecurely(secret)
@@ -226,6 +242,13 @@ fun RecoveryKeyWarningScreen(
             }
         }
 
+        Spacer(Modifier.height(16.dp))
+
+        PersonalBackupSetupCard(
+            selectedBackupUri = selectedBackupUri,
+            onCreateOrChangeBackup = { safLauncher.createSyncFile("bloom_owner_backup.bloom") }
+        )
+
         Spacer(Modifier.height(24.dp))
 
         Row(
@@ -253,7 +276,7 @@ fun RecoveryKeyWarningScreen(
         Spacer(Modifier.height(24.dp))
 
         Button(
-            onClick = onConfirmed,
+            onClick = { onConfirmed(selectedBackupUri) },
             enabled = hasSaved,
             modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -273,5 +296,107 @@ fun RecoveryKeyWarningScreen(
         }
 
         Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun PersonalBackupSetupCard(
+    selectedBackupUri: String?,
+    onCreateOrChangeBackup: () -> Unit
+) {
+    val appColors = LocalAppColors.current
+    val isReady = !selectedBackupUri.isNullOrBlank()
+    Card(
+        colors = CardDefaults.cardColors(containerColor = appColors.surface),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(
+            1.dp,
+            if (isReady) appColors.secondary.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = if (isReady) Icons.Default.CheckCircle else Icons.Default.CloudUpload,
+                    contentDescription = null,
+                    tint = if (isReady) appColors.secondary else appColors.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = AppStrings.get("recovery_backup_card_title"),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = appColors.textPrimary
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = AppStrings.get("recovery_backup_card_body"),
+                style = MaterialTheme.typography.bodySmall,
+                color = appColors.textSecondary
+            )
+            AnimatedVisibility(
+                visible = isReady,
+                enter = fadeIn(tween(200)) + expandVertically(tween(200)),
+                exit = fadeOut(tween(180)) + shrinkVertically(tween(180))
+            ) {
+                Row(
+                    modifier = Modifier.padding(top = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = appColors.secondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = AppStrings.get("recovery_backup_ready_label"),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = appColors.secondary
+                    )
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            if (isReady) {
+                OutlinedButton(
+                    onClick = onCreateOrChangeBackup,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Text(
+                        text = AppStrings.get("recovery_backup_change_btn"),
+                        color = appColors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else {
+                Button(
+                    onClick = onCreateOrChangeBackup,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(0.dp)
+                ) {
+                    Text(
+                        text = AppStrings.get("recovery_backup_create_btn"),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
     }
 }

@@ -1181,7 +1181,9 @@ class SyncManagerTest {
         private var storedGrantedPartnerEmail: String? = null,
         private var storedPartnerPermissionId: String? = null,
         private var storedLastUploadedContentHash: String? = null,
-        private var storedLastImportedVersion: Long = 0L
+        private var storedLastImportedVersion: Long = 0L,
+        private var storedRecoverySecretKey: ByteArray? = null,
+        private var storedRecoverySafUri: String? = null
     ) : SyncKeyValueStore {
         override fun hasPendingSyncUpload(): Boolean = storedPendingSyncUpload
         override fun setPendingSyncUpload(pending: Boolean) { storedPendingSyncUpload = pending }
@@ -1212,6 +1214,10 @@ class SyncManagerTest {
         override fun saveLastUploadedContentHash(hash: String?) { storedLastUploadedContentHash = hash }
         override fun getLastImportedVersion(): Long = storedLastImportedVersion
         override fun saveLastImportedVersion(version: Long) { storedLastImportedVersion = version }
+        override fun getRecoverySecretKey(): ByteArray? = storedRecoverySecretKey?.copyOf()
+        override fun saveRecoverySecretKey(key: ByteArray) { storedRecoverySecretKey = key.copyOf() }
+        override fun getRecoverySafUri(): String? = storedRecoverySafUri
+        override fun saveRecoverySafUri(uri: String?) { storedRecoverySafUri = uri }
     }
 
     private class FakeSyncUploadScheduler : SyncUploadScheduler {
@@ -1379,7 +1385,9 @@ class SyncManagerTest {
                 assertTrue(partnerDb.cycleQueries.selectAllReminders().executeAsList().isEmpty())
                 assertNull(partnerDb.cycleQueries.getBirthControl().executeAsOneOrNull())
                 assertEquals("", partnerStorage.getTargetSyncId())
-                assertNull(partnerSync.syncWarning.value)
+                assertTrue(partnerStorage.getSyncSecretKey()?.isEmpty() == true)
+                assertNull(partnerStorage.getSafFileUri())
+                assertEquals("Partner access was revoked. Connect with a new Sync Code.", partnerSync.syncWarning.value)
                 assertFalse(partnerSync.syncAuthRequired.value)
                 assertTrue(partnerScheduler.cancelPartnerPullCount >= 1)
             } finally {
@@ -2801,5 +2809,197 @@ class SyncManagerTest {
                 scope.cancel()
             }
         }
+    }
+
+    @Test
+    fun testOnPartnerPermissionsUpdated_queuesPendingOnIoFailureAndDeliversOnRecovery() {
+        runBlocking {
+            val ownerCrypto = FakeSyncCryptoBridge()
+            val partnerCrypto = FakeSyncCryptoBridge()
+            val secretKey = ownerCrypto.generateRandomKey()
+            val safUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fperms_io.bloom"
+
+            val ownerDb = createInMemoryDb()
+            ownerDb.cycleQueries.insertEntry("2026-11-10", 3, "Private symptom note", null, 4, "Cramps")
+            val initialPerms = PartnerPermissions(shareCyclePhase = true, shareFlowIntensity = true, shareSymptomsMoods = false)
+            ownerCrypto.savePartnerPermissions(initialPerms)
+
+            val ownerStorage = FakeSyncKeyValueStore(
+                storedUserId = "owner-perms-io",
+                storedSyncSecretKey = secretKey,
+                storedSyncProviderMode = SyncProviderMode.SAF_FILE,
+                storedSyncRole = SyncRole.OWNER,
+                storedSafFileUri = safUri
+            )
+            val ownerScheduler = FakeSyncUploadScheduler()
+            var failWithIo = false
+            var latestBlob: String? = null
+            val safClient = object : SyncBlobClient {
+                override suspend fun pushSyncBlob(
+                    encryptedData: ByteArray,
+                    preferredFileId: String?,
+                    partnerEmail: String?,
+                    onPreferredFileNotFound: (() -> Unit)?
+                ): String? {
+                    if (failWithIo) throw java.io.IOException("Simulated offline network")
+                    latestBlob = encryptedData.decodeToString()
+                    return SAF_SYNC_TARGET_ID
+                }
+                override suspend fun pullSyncBlob(): String? = latestBlob
+                override suspend fun downloadPublicSyncBlob(fileId: String): String? = latestBlob
+                override suspend fun deleteSyncBlob(): Boolean = true
+            }
+
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val ownerSync = SyncManager(
+                    database = ownerDb,
+                    rustBridge = ownerCrypto,
+                    storage = ownerStorage,
+                    googleDriveManager = safClient,
+                    scope = scope,
+                    backgroundSyncScheduler = ownerScheduler,
+                    changeDebounceMs = 60_000L
+                )
+                assertEquals(SAF_SYNC_TARGET_ID, ownerSync.prepareAndUploadPayload())
+                assertNotNull(ownerStorage.getLastUploadedContentHash())
+
+                // Transient IOException during permission update must keep pending upload queued
+                failWithIo = true
+                val updatedPerms = PartnerPermissions(shareCyclePhase = true, shareFlowIntensity = true, shareSymptomsMoods = true)
+                ownerSync.onPartnerPermissionsUpdated(updatedPerms)
+
+                assertTrue(ownerStorage.hasPendingSyncUpload())
+                assertTrue(ownerSync.hasPendingChangesForTest())
+                assertTrue(ownerScheduler.schedulePendingCount >= 1)
+                assertNull(ownerStorage.getLastUploadedContentHash())
+
+                // Once connectivity returns, flush/background upload delivers updated permissions to Partner
+                failWithIo = false
+                assertTrue(ownerSync.flushPendingChanges())
+                assertFalse(ownerStorage.hasPendingSyncUpload())
+                assertFalse(ownerSync.hasPendingChangesForTest())
+
+                val partnerDb = createInMemoryDb()
+                val partnerStorage = FakeSyncKeyValueStore(
+                    storedTargetSyncId = SAF_SYNC_TARGET_ID,
+                    storedSyncSecretKey = secretKey,
+                    storedSyncProviderMode = SyncProviderMode.SAF_FILE,
+                    storedSyncRole = SyncRole.PARTNER,
+                    storedSafFileUri = safUri
+                )
+                val partnerSync = SyncManager(partnerDb, partnerCrypto, partnerStorage, safClient, scope, changeDebounceMs = 60_000L)
+                assertEquals(SyncManager.PullOutcome.Success, partnerSync.executeBackgroundPull())
+                assertEquals(updatedPerms, partnerCrypto.getPartnerPermissions())
+                val partnerEntry = partnerDb.cycleQueries.selectAllEntries().executeAsOne()
+                assertEquals("Private symptom note", partnerEntry.notes)
+                assertEquals("Cramps", partnerEntry.symptoms)
+            } finally {
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun testOnPartnerPermissionsUpdated_queuesPendingWhenRateLimitedAndDeliversViaBackgroundUpload() {
+        runBlocking {
+            val ownerCrypto = FakeSyncCryptoBridge()
+            val partnerCrypto = FakeSyncCryptoBridge()
+            val secretKey = ownerCrypto.generateRandomKey()
+            val safUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fperms_rl.bloom"
+
+            val ownerDb = createInMemoryDb()
+            ownerDb.cycleQueries.insertEntry("2026-11-11", 3, "Note", null, 2, "Headaches")
+            ownerCrypto.savePartnerPermissions(PartnerPermissions(shareCyclePhase = true))
+
+            val ownerStorage = FakeSyncKeyValueStore(
+                storedUserId = "owner-perms-rl",
+                storedSyncSecretKey = secretKey,
+                storedSyncProviderMode = SyncProviderMode.SAF_FILE,
+                storedSyncRole = SyncRole.OWNER,
+                storedSafFileUri = safUri
+            )
+            val ownerScheduler = FakeSyncUploadScheduler()
+            var latestBlob: String? = null
+            val safClient = object : SyncBlobClient {
+                override suspend fun pushSyncBlob(
+                    encryptedData: ByteArray,
+                    preferredFileId: String?,
+                    partnerEmail: String?,
+                    onPreferredFileNotFound: (() -> Unit)?
+                ): String? {
+                    latestBlob = encryptedData.decodeToString()
+                    return SAF_SYNC_TARGET_ID
+                }
+                override suspend fun pullSyncBlob(): String? = latestBlob
+                override suspend fun downloadPublicSyncBlob(fileId: String): String? = latestBlob
+                override suspend fun deleteSyncBlob(): Boolean = true
+            }
+
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val ownerSync = SyncManager(
+                    database = ownerDb,
+                    rustBridge = ownerCrypto,
+                    storage = ownerStorage,
+                    googleDriveManager = safClient,
+                    scope = scope,
+                    backgroundSyncScheduler = ownerScheduler,
+                    changeDebounceMs = 60_000L
+                )
+
+                // Exhaust manual rate limit (15 calls in current 60s window)
+                val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
+                repeat(15) { idx -> assertTrue(ownerSync.checkRateLimit(now + idx)) }
+
+                val newPerms = PartnerPermissions(shareCyclePhase = true, shareFlowIntensity = true, shareSymptomsMoods = true)
+                ownerSync.onPartnerPermissionsUpdated(newPerms)
+
+                assertEquals("Rate limit reached. Please wait before syncing again.", ownerSync.syncWarning.value)
+                assertTrue(ownerStorage.hasPendingSyncUpload())
+                assertTrue(ownerSync.hasPendingChangesForTest())
+                assertTrue(ownerScheduler.schedulePendingCount >= 1)
+
+                // Scheduled background upload delivers queued permissions
+                assertTrue(ownerSync.executeBackgroundUpload() is SyncManager.UploadOutcome.Success)
+                assertFalse(ownerStorage.hasPendingSyncUpload())
+
+                val partnerDb = createInMemoryDb()
+                val partnerStorage = FakeSyncKeyValueStore(
+                    storedTargetSyncId = SAF_SYNC_TARGET_ID,
+                    storedSyncSecretKey = secretKey,
+                    storedSyncProviderMode = SyncProviderMode.SAF_FILE,
+                    storedSyncRole = SyncRole.PARTNER,
+                    storedSafFileUri = safUri
+                )
+                val partnerSync = SyncManager(partnerDb, partnerCrypto, partnerStorage, safClient, scope, changeDebounceMs = 60_000L)
+                assertEquals(SyncManager.PullOutcome.Success, partnerSync.executeBackgroundPull())
+                assertEquals(newPerms, partnerCrypto.getPartnerPermissions())
+            } finally {
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun testSyncEnvelopeKeyIdWrapAndUnwrapContract() {
+        val keyA = ByteArray(32) { 1 }
+        val keyB = ByteArray(32) { 2 }
+        val idA1 = computeSyncKeyId(keyA)
+        val idA2 = computeSyncKeyId(keyA)
+        val idB = computeSyncKeyId(keyB)
+
+        assertEquals(16, idA1.length)
+        assertEquals(idA1, idA2)
+        assertNotEquals(idA1, idB)
+
+        val wrapped = wrapSyncEnvelope(keyA, "ciphertext_payload")
+        assertTrue(wrapped.startsWith("${SYNC_ENVELOPE_PREFIX}$idA1:"))
+        assertEquals(idA1 to "ciphertext_payload", unwrapSyncEnvelope(wrapped))
+
+        // Legacy or malformed blobs without BLOOM_V2:<id>: return null keyId + original raw string
+        assertEquals(null to "legacy_base64_blob", unwrapSyncEnvelope("legacy_base64_blob"))
+        assertEquals(null to "${SYNC_ENVELOPE_PREFIX}:missing_id", unwrapSyncEnvelope("${SYNC_ENVELOPE_PREFIX}:missing_id"))
+        assertEquals(null to "${SYNC_ENVELOPE_PREFIX}no_colon", unwrapSyncEnvelope("${SYNC_ENVELOPE_PREFIX}no_colon"))
     }
 }

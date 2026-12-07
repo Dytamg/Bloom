@@ -64,23 +64,24 @@ fun InputIdentityScreen(
     val safActions = rememberSafDocumentLauncher(
         onFileCreated = {},
         onFileOpened = { uri ->
-            val hasRead = safActionsHolder[0]?.hasValidPermission(uri, false) == true
-            if (hasRead) {
+            val hasWrite = safActionsHolder[0]?.hasValidPermission(uri, true) == true
+            if (hasWrite) {
                 selectedBackupUri = uri
                 fileError = null
             } else {
                 selectedBackupUri = null
-                fileError = AppStrings.get("restore_file_permission_failed")
+                fileError = AppStrings.get("recovery_restore_write_required")
             }
         },
-        storage = storage
+        storage = storage,
+        persistToStorage = false
     )
     safActionsHolder[0] = safActions
 
     val isIdValid = idInput.length == 8 && idInput.all { it.isLetterOrDigit() }
     val isKeyValid = remember(recoveryKeyInput) { isRecoveryKeyValid(recoveryKeyInput) }
     val hasValidBackupFile = !selectedBackupUri.isNullOrBlank() &&
-        safActions.hasValidPermission(selectedBackupUri, false)
+        safActions.hasValidPermission(selectedBackupUri, true)
 
     Scaffold(
         topBar = {
@@ -280,12 +281,17 @@ fun InputIdentityScreen(
                             decodedKey?.fill(0)
                             idError = AppStrings.get("restore_invalid_id")
                         }
-                        decodedKey == null -> {
+                        decodedKey == null || decodedKey.size != 32 -> {
+                            decodedKey?.fill(0)
                             keyError = AppStrings.get("restore_invalid_recovery_key")
                         }
-                        uri.isNullOrBlank() || !safActions.hasValidPermission(uri, false) -> {
+                        uri.isNullOrBlank() -> {
                             decodedKey.fill(0)
                             fileError = AppStrings.get("restore_backup_file_required")
+                        }
+                        !safActions.hasValidPermission(uri, true) -> {
+                            decodedKey.fill(0)
+                            fileError = AppStrings.get("recovery_restore_write_required")
                         }
                         else -> {
                             onRestoreEntered(idInput, decodedKey, uri)

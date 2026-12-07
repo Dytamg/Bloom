@@ -45,6 +45,7 @@ import com.bloom.sync.SyncManager
 import com.bloom.sync.SyncProviderMode
 import com.bloom.sync.SyncRole
 import com.bloom.sync.SafDocumentActions
+import com.bloom.sync.rememberRecoveryBlobClient
 import com.bloom.sync.rememberSafDocumentLauncher
 import com.bloom.sync.rememberSyncBlobClient
 import com.bloom.utils.AppJson
@@ -141,6 +142,7 @@ private fun BloomNavBarIcon(icon: ImageVector, selected: Boolean) {
 private fun performFullSessionReset(
     backgroundSyncScheduler: com.bloom.sync.SyncUploadScheduler?,
     storage: SecureStorageManager,
+    rustBridge: RustBridge,
     onProviderModeChanged: (SyncProviderMode) -> Unit,
     cycleQueries: com.bloom.db.CycleQueries,
     onOnboardingStageChange: (OnboardingStage) -> Unit,
@@ -153,6 +155,7 @@ private fun performFullSessionReset(
     backgroundSyncScheduler?.cancelPendingUpload()
     storage.saveSyncRole(SyncRole.NONE)
     storage.saveSafFileUri(null)
+    rustBridge.savePartnerPermissions(com.bloom.sync.PartnerPermissions())
     onProviderModeChanged(SyncProviderMode.SAF_FILE)
     cycleQueries.deleteAllEntries()
     cycleQueries.deleteAllPregnancyTests()
@@ -197,8 +200,10 @@ fun App(
     }
 
     var syncProviderMode by remember { mutableStateOf(SyncProviderMode.SAF_FILE) }
+    var permsVersion by remember { mutableStateOf(0) }
     val syncBlobClient = rememberSyncBlobClient(storage)
-    val syncManager = remember(database, rustBridge, storage, syncBlobClient, cycleTracker, backgroundSyncScheduler, isInitializing) { 
+    val recoveryBlobClient = rememberRecoveryBlobClient(storage)
+    val syncManager = remember(database, rustBridge, storage, syncBlobClient, recoveryBlobClient, cycleTracker, backgroundSyncScheduler, isInitializing) { 
         if (isInitializing) null else SyncManager(
             database = database,
             rustBridge = rustBridge,
@@ -206,7 +211,8 @@ fun App(
             googleDriveManager = syncBlobClient,
             cycleTracker = cycleTracker,
             backgroundSyncScheduler = backgroundSyncScheduler,
-            changeDebounceMs = 1_500L
+            changeDebounceMs = 1_500L,
+            recoveryBlobClient = recoveryBlobClient
         ) 
     }
 
@@ -244,9 +250,20 @@ fun App(
             } else if (event == Lifecycle.Event.ON_RESUME) {
                 val currentState = sessionManager.state.value
                 if (currentState is SessionState.Unlocked && currentState.isPartner) {
+                    storage.getPartnerPermissionsJson()?.let { savedPermsJson ->
+                        runCatching {
+                            AppJson.decodeFromString<com.bloom.sync.PartnerPermissions>(savedPermsJson)
+                        }.getOrNull()?.let { perms ->
+                            rustBridge.savePartnerPermissions(perms)
+                        }
+                    }
+                    permsVersion++
                     currentSyncManager?.let { manager ->
                         manager.scope.launch(Dispatchers.IO) {
                             manager.manualRefresh()
+                            withContext(Dispatchers.Main) {
+                                permsVersion++
+                            }
                         }
                     }
                 }
@@ -430,6 +447,8 @@ fun App(
                     onProviderModeChanged = { newMode ->
                         syncProviderMode = newMode
                     },
+                    permsVersion = permsVersion,
+                    onIncrementPermsVersion = { permsVersion++ },
                     canGoBack = screenStack.size > 1,
                     onBack = popBackStack
                 )
@@ -478,6 +497,8 @@ fun AppContent(
     onThemeChange: (String) -> Unit,
     syncProviderMode: SyncProviderMode,
     onProviderModeChanged: (SyncProviderMode) -> Unit,
+    permsVersion: Int = 0,
+    onIncrementPermsVersion: () -> Unit = {},
     canGoBack: Boolean,
     onBack: () -> Unit
 ) {
@@ -537,12 +558,13 @@ fun AppContent(
                         userId = stage.userId,
                         recoveryKeyBase64 = recoveryKeyBase64,
                         storage = storage,
-                        onConfirmed = {
+                        onConfirmed = { recoveryUri ->
                             onOnboardingStageChange(
                                 OnboardingStage.CreatePin(
                                     userId = stage.userId,
                                     isPartner = false,
-                                    secretKey = stage.secretKey?.copyOf()
+                                    secretKey = stage.secretKey?.copyOf(),
+                                    safUri = recoveryUri
                                 )
                             )
                         }
@@ -566,9 +588,17 @@ fun AppContent(
                 is OnboardingStage.ConnectPartner -> ConnectPartnerScreen(
                     rustBridge = rustBridge,
                     storage = storage,
-                    onIdEntered = { id, key -> onOnboardingStageChange(OnboardingStage.CreatePin(id, isPartner = true, secretKey = key)) },
-                    onBack = { onOnboardingStageChange(OnboardingStage.Welcome) },
-                    onProviderModeChanged = onProviderModeChanged
+                    onConnect = { targetFileId, keyBytes, safUri ->
+                        onOnboardingStageChange(
+                            OnboardingStage.CreatePin(
+                                userId = targetFileId,
+                                isPartner = true,
+                                secretKey = keyBytes,
+                                safUri = safUri
+                            )
+                        )
+                    },
+                    onBack = { onOnboardingStageChange(OnboardingStage.Welcome) }
                 )
                 is OnboardingStage.CreatePin -> CreatePinScreen(
                     rustBridge = rustBridge,
@@ -586,47 +616,27 @@ fun AppContent(
                     }
                 )
                 is OnboardingStage.BiometricsSetup -> {
-                    BiometricsSetupScreen(
-                        onEnable = {
-                            storage.setBiometricsEnabled(true)
-                            if (stage.isPartner) {
-                                sessionManager.completePartnerOnboarding(stage.userId, stage.hash, stage.masterKey, stage.secretKey, stage.salt)
-                            } else {
-                                if (stage.safUri != null) {
-                                    onProviderModeChanged(SyncProviderMode.SAF_FILE)
-                                }
-                                sessionManager.completeOnboarding(
-                                    userId = stage.userId,
-                                    pinHash = stage.hash,
-                                    masterKey = stage.masterKey,
-                                    salt = stage.salt,
-                                    isRestore = stage.isRestore,
-                                    secretKey = stage.secretKey,
-                                    safUri = stage.safUri
-                                )
-                            }
-                            onOnboardingStageChange(OnboardingStage.Welcome)
-                        },
-                        onSkip = {
-                            storage.setBiometricsEnabled(false)
-                            if (stage.isPartner) {
-                                sessionManager.completePartnerOnboarding(stage.userId, stage.hash, stage.masterKey, stage.secretKey, stage.salt)
-                            } else {
-                                if (stage.safUri != null) {
-                                    onProviderModeChanged(SyncProviderMode.SAF_FILE)
-                                }
-                                sessionManager.completeOnboarding(
-                                    userId = stage.userId,
-                                    pinHash = stage.hash,
-                                    masterKey = stage.masterKey,
-                                    salt = stage.salt,
-                                    isRestore = stage.isRestore,
-                                    secretKey = stage.secretKey,
-                                    safUri = stage.safUri
-                                )
-                            }
-                            onOnboardingStageChange(OnboardingStage.Welcome)
+                    val finishOnboarding: (Boolean) -> Unit = { enableBiometrics ->
+                        storage.setBiometricsEnabled(enableBiometrics)
+                        if (stage.isPartner || stage.safUri != null) {
+                            onProviderModeChanged(SyncProviderMode.SAF_FILE)
                         }
+                        sessionManager.completeOnboarding(
+                            userId = stage.userId,
+                            pinHash = stage.hash,
+                            masterKey = stage.masterKey,
+                            salt = stage.salt,
+                            isRestore = stage.isRestore,
+                            secretKey = stage.secretKey,
+                            safUri = stage.safUri,
+                            isPartner = stage.isPartner,
+                            targetSyncId = if (stage.isPartner) stage.userId else null
+                        )
+                        onOnboardingStageChange(OnboardingStage.Welcome)
+                    }
+                    BiometricsSetupScreen(
+                        onEnable = { finishOnboarding(true) },
+                        onSkip = { finishOnboarding(false) }
                     )
                 }
                     }
@@ -642,6 +652,7 @@ fun AppContent(
                     performFullSessionReset(
                         backgroundSyncScheduler = backgroundSyncScheduler,
                         storage = storage,
+                        rustBridge = rustBridge,
                         onProviderModeChanged = onProviderModeChanged,
                         cycleQueries = cycleQueries,
                         onOnboardingStageChange = onOnboardingStageChange,
@@ -653,11 +664,10 @@ fun AppContent(
             )
         }
         is SessionState.Unlocked -> {
-            var permsVersion by remember { mutableStateOf(0) }
             LaunchedEffect(cycleQueries) {
                 cycleQueries.selectAllEntries().asFlow().collect {
                     kotlinx.coroutines.yield()
-                    permsVersion++
+                    onIncrementPermsVersion()
                 }
             }
             val partnerPerms = remember(currentScreen, latestEntries, permsVersion) {
@@ -674,22 +684,34 @@ fun AppContent(
                     hasRunUnlockRefresh = true
                     try {
                         cycleTracker.refreshCycleState()
-                        if (state.isPartner || state.justRestored) {
-                            withContext(Dispatchers.IO) {
-                                val forceInitialSaf = state.justRestored || (
-                                    state.isPartner &&
-                                        syncProviderMode == SyncProviderMode.SAF_FILE &&
-                                        storage.getLastSyncTimestamp() == 0L
-                                )
-                                syncManager.manualRefresh(forceResync = forceInitialSaf)
+                        when {
+                            state.justRestored -> {
+                                withContext(Dispatchers.IO) {
+                                    syncManager.restoreOwnerBackup()
+                                }
+                                cycleTracker.refreshCycleState()
+                                onIncrementPermsVersion()
                             }
-                            cycleTracker.refreshCycleState()
-                            permsVersion++
+                            state.isPartner -> {
+                                withContext(Dispatchers.IO) {
+                                    val forceInitialSaf = syncProviderMode == SyncProviderMode.SAF_FILE &&
+                                        storage.getLastSyncTimestamp() == 0L
+                                    syncManager.manualRefresh(forceResync = forceInitialSaf)
+                                }
+                                cycleTracker.refreshCycleState()
+                                onIncrementPermsVersion()
+                            }
+                            !storage.getRecoverySafUri().isNullOrBlank() &&
+                                syncManager.lastSuccessfulSyncWallclock.value == 0L -> {
+                                withContext(Dispatchers.IO) {
+                                    syncManager.prepareAndUploadPayload()
+                                }
+                            }
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        println("BloomSync: Startup partner refresh failed: ${e::class.simpleName}: ${e.message}")
+                        println("BloomSync: Startup sync failed: ${e::class.simpleName}: ${e.message}")
                     }
                 }
                 if (state.isPartner) {
@@ -700,7 +722,7 @@ fun AppContent(
                                 syncManager.manualRefresh()
                             }
                             cycleTracker.refreshCycleState()
-                            permsVersion++
+                            onIncrementPermsVersion()
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -865,7 +887,7 @@ fun AppContent(
                             }
                         }
                         cycleTracker.refreshCycleState()
-                        permsVersion++
+                        onIncrementPermsVersion()
                     }
 
                     val configuredSafUri = storage.getSafFileUri()
@@ -974,7 +996,7 @@ fun AppContent(
                                                                         syncManager.forceResync()
                                                                     }
                                                                     cycleTracker.refreshCycleState()
-                                                                    permsVersion++
+                                                                    onIncrementPermsVersion()
                                                                 } finally {
                                                                     isSyncBannerBusy = false
                                                                 }
@@ -1009,7 +1031,7 @@ fun AppContent(
                                                                         }
                                                                     }
                                                                     cycleTracker.refreshCycleState()
-                                                                    permsVersion++
+                                                                    onIncrementPermsVersion()
                                                                 } finally {
                                                                     isSyncBannerBusy = false
                                                                 }
@@ -1052,7 +1074,7 @@ fun AppContent(
                                     isPartnerView = state.isPartner,
                                     syncManager = syncManager,
                                     partnerPerms = partnerPerms,
-                                    onSyncComplete = { permsVersion++ },
+                                    onSyncComplete = { onIncrementPermsVersion() },
                                     queries = cycleQueries,
                                     onLogClick = {
                                         if (latestEntries.none { (it.intensity ?: 0) > 0 }) {
@@ -1142,11 +1164,24 @@ fun AppContent(
                                     },
                                     onBack = onBack,
                                     onSave = { perms ->
-                                        rustBridge.savePartnerPermissions(perms)
-                                        storage.savePartnerPermissionsJson(com.bloom.utils.AppJson.encodeToString(perms))
-                                        permsVersion++
-                                        syncManager?.scope?.launch {
-                                            syncManager?.prepareAndUploadPayload()
+                                        onIncrementPermsVersion()
+                                        val manager = syncManager
+                                        if (manager != null) {
+                                            manager.scope.launch {
+                                                manager.onPartnerPermissionsUpdated(perms)
+                                            }
+                                        } else {
+                                            rustBridge.savePartnerPermissions(perms)
+                                            storage.savePartnerPermissionsJson(AppJson.encodeToString(perms))
+                                            storage.setPendingSyncUpload(true)
+                                        }
+                                    },
+                                    storage = storage,
+                                    onBackupUriChanged = {
+                                        syncManager?.let { manager ->
+                                            manager.scope.launch {
+                                                manager.prepareAndUploadPayload()
+                                            }
                                         }
                                     }
                                 )
@@ -1163,6 +1198,7 @@ fun AppContent(
                                         performFullSessionReset(
                                             backgroundSyncScheduler = backgroundSyncScheduler,
                                             storage = storage,
+                                            rustBridge = rustBridge,
                                             onProviderModeChanged = onProviderModeChanged,
                                             cycleQueries = cycleQueries,
                                             onOnboardingStageChange = onOnboardingStageChange,

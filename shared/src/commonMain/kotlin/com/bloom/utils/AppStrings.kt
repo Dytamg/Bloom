@@ -61,7 +61,7 @@ object AppStrings {
         "saf_encrypting_writing" to "Encrypting and writing sync file...",
         "try_again" to "Try Again",
         "revoke_dialog_title" to "Revoke Partner Access?",
-        "revoke_dialog_saf_body" to "This rotates your encryption key and overwrites the shared sync file so your previous partner can no longer decrypt updates until you share a new code.",
+        "revoke_dialog_saf_body" to "This rotates your encryption key and overwrites the shared sync file so your partner's synced data is wiped on their next sync. Your Personal Recovery Key and personal backup file remain untouched.",
         "revoke_dialog_cloud_body" to "This immediately disconnects your partner, deletes the shared sync file from Google Drive, and rotates your encryption key. Ongoing partner sync will stop until you generate and share a new code.",
         "revoke_access_btn" to "Revoke Access",
         "revoke_access_new_code_btn" to "Revoke Access & Create New Code",
@@ -135,7 +135,13 @@ object AppStrings {
         "drive_walkthrough_step2" to "Tap Settings ⚙️.",
         "drive_walkthrough_step3" to "Scroll to Data usage and turn OFF \"Transfer files only over Wi-Fi\".",
         "drive_walkthrough_step4" to "For instant mobile sync anytime, open the shared folder in Drive and pull down to refresh.",
-        "saf_autosync_timing_note" to "Asynchronous sync: updates save ~1.5s after changes so your partner receives them whenever they next open Bloom—no need to be online together."
+        "saf_autosync_timing_note" to "Asynchronous sync: updates save ~1.5s after changes so your partner receives them whenever they next open Bloom—no need to be online together.",
+        "recovery_backup_card_title" to "Personal Encrypted Backup File (Recommended)",
+        "recovery_backup_card_body" to "Save a private full-account backup file (bloom_owner_backup.bloom) in Google Drive. Unlike Partner Sync, this keeps 100% of your private notes and is never affected if you revoke a partner.",
+        "recovery_backup_create_btn" to "Create Personal Backup File",
+        "recovery_backup_change_btn" to "Change Personal Backup File",
+        "recovery_backup_ready_label" to "Personal backup file linked & ready",
+        "recovery_restore_write_required" to "Please select a writable backup file in Google Drive (not read-only) so Bloom can continue backing up your account."
     )
 
     private val es = mapOf(
@@ -198,7 +204,7 @@ object AppStrings {
         "saf_encrypting_writing" to "Cifrando y guardando archivo...",
         "try_again" to "Intentar de nuevo",
         "revoke_dialog_title" to "¿Revocar acceso de pareja?",
-        "revoke_dialog_saf_body" to "Esto rota tu clave de cifrado y sobrescribe el archivo compartido para que tu pareja anterior ya no pueda descifrar actualizaciones hasta que compartas un nuevo código.",
+        "revoke_dialog_saf_body" to "Esto rota tu clave de cifrado y sobrescribe el archivo compartido para borrar los datos sincronizados de tu pareja en su próxima sincronización. Tu clave de recuperación personal y tu copia de seguridad personal permanecen intactas.",
         "revoke_dialog_cloud_body" to "Esto desconecta de inmediato a tu pareja, elimina el archivo compartido de Google Drive y rota tu clave de cifrado. La sincronización se detendrá hasta que compartas un nuevo código.",
         "revoke_access_btn" to "Revocar acceso",
         "revoke_access_new_code_btn" to "Revocar acceso y crear nuevo código",
@@ -272,7 +278,13 @@ object AppStrings {
         "drive_walkthrough_step2" to "Toca Configuración ⚙️.",
         "drive_walkthrough_step3" to "Desplázate hasta Uso de datos y desactiva \"Transferir archivos solo por Wi-Fi\".",
         "drive_walkthrough_step4" to "Para sincronizar al instante con datos móviles, abre la carpeta compartida en Drive y desliza hacia abajo para actualizar.",
-        "saf_autosync_timing_note" to "Sincronización asíncrona: los cambios se guardan ~1,5 s después de editarlos para que tu pareja los reciba la próxima vez que abra Bloom, sin tener que estar en línea juntos."
+        "saf_autosync_timing_note" to "Sincronización asíncrona: los cambios se guardan ~1,5 s después de editarlos para que tu pareja los reciba la próxima vez que abra Bloom, sin tener que estar en línea juntos.",
+        "recovery_backup_card_title" to "Archivo de respaldo cifrado personal (Recomendado)",
+        "recovery_backup_card_body" to "Guarda un archivo de respaldo privado de toda tu cuenta (bloom_owner_backup.bloom) en Google Drive. A diferencia de la sincronización de pareja, conserva el 100 % de tus notas privadas y nunca se ve afectado si revocas a una pareja.",
+        "recovery_backup_create_btn" to "Crear archivo de respaldo personal",
+        "recovery_backup_change_btn" to "Cambiar archivo de respaldo personal",
+        "recovery_backup_ready_label" to "Archivo de respaldo personal vinculado y listo",
+        "recovery_restore_write_required" to "Selecciona un archivo de respaldo con permiso de escritura en Google Drive (no de solo lectura) para que Bloom pueda seguir respaldando tu cuenta."
     )
 
     private val fr = mapOf(
@@ -335,7 +347,7 @@ object AppStrings {
         "saf_encrypting_writing" to "Chiffrement et écriture du fichier...",
         "try_again" to "Réessayer",
         "revoke_dialog_title" to "Révoquer l'accès du partenaire ?",
-        "revoke_dialog_saf_body" to "Cela renouvelle votre clé de chiffrement et écrase le fichier partagé afin que votre ancien partenaire ne puisse plus déchiffrer les mises à jour jusqu'au partage d'un nouveau code.",
+        "revoke_dialog_saf_body" to "Cela renouvelle votre clé de chiffrement et écrase le fichier partagé afin d'effacer les données synchronisées de votre partenaire lors de sa prochaine synchronisation. Votre clé de récupération personnelle et votre sauvegarde personnelle restent intactes.",
         "revoke_dialog_cloud_body" to "Cela déconnecte immédiatement votre partenaire, supprime le fichier partagé sur Google Drive et renouvelle votre clé de chiffrement.",
         "revoke_access_btn" to "Révoquer l'accès",
         "revoke_access_new_code_btn" to "Révoquer et créer un nouveau code",
@@ -409,7 +421,13 @@ object AppStrings {
         "drive_walkthrough_step2" to "Appuyez sur Paramètres ⚙️.",
         "drive_walkthrough_step3" to "Faites défiler jusqu'à Utilisation des données et désactivez \"Transférer les fichiers uniquement via Wi-Fi\".",
         "drive_walkthrough_step4" to "Pour une synchronisation mobile instantanée, ouvrez le dossier partagé dans Drive et tirez vers le bas pour actualiser.",
-        "saf_autosync_timing_note" to "Synchronisation asynchrone : les mises à jour sont enregistrées ~1,5 s après modification pour que votre partenaire les reçoive à sa prochaine ouverture de Bloom, sans être en ligne en même temps."
+        "saf_autosync_timing_note" to "Synchronisation asynchrone : les mises à jour sont enregistrées ~1,5 s après modification pour que votre partenaire les reçoive à sa prochaine ouverture de Bloom, sans être en ligne en même temps.",
+        "recovery_backup_card_title" to "Fichier de sauvegarde chiffré personnel (Recommandé)",
+        "recovery_backup_card_body" to "Enregistrez un fichier de sauvegarde privé complet (bloom_owner_backup.bloom) dans Google Drive. Contrairement à la synchronisation partenaire, il conserve 100 % de vos notes privées et n'est jamais affecté si vous révoquez un partenaire.",
+        "recovery_backup_create_btn" to "Créer un fichier de sauvegarde personnel",
+        "recovery_backup_change_btn" to "Changer de fichier de sauvegarde personnel",
+        "recovery_backup_ready_label" to "Fichier de sauvegarde personnel lié et prêt",
+        "recovery_restore_write_required" to "Veuillez sélectionner un fichier de sauvegarde accessible en écriture dans Google Drive (pas en lecture seule) afin que Bloom puisse continuer à sauvegarder votre compte."
     )
 
     private val pt = mapOf(
@@ -472,7 +490,7 @@ object AppStrings {
         "saf_encrypting_writing" to "Criptografando e gravando arquivo...",
         "try_again" to "Tentar novamente",
         "revoke_dialog_title" to "Revogar acesso do parceiro?",
-        "revoke_dialog_saf_body" to "Isso gira sua chave de criptografia e sobrescreve o arquivo compartilhado para que o parceiro anterior não consiga mais descriptografar.",
+        "revoke_dialog_saf_body" to "Isso gira sua chave de criptografia e sobrescreve o arquivo compartilhado para apagar os dados sincronizados do seu parceiro na próxima sincronização dele. Sua chave de recuperação pessoal e seu backup pessoal permanecem intactos.",
         "revoke_dialog_cloud_body" to "Isso desconecta imediatamente seu parceiro, exclui o arquivo do Google Drive e gira sua chave de criptografia.",
         "revoke_access_btn" to "Revogar acesso",
         "revoke_access_new_code_btn" to "Revogar acesso e criar novo código",
@@ -546,7 +564,13 @@ object AppStrings {
         "drive_walkthrough_step2" to "Toque em Configurações ⚙️.",
         "drive_walkthrough_step3" to "Role até Uso de dados e desative \"Transferir arquivos apenas por Wi-Fi\".",
         "drive_walkthrough_step4" to "Para sincronizar na hora pela rede móvel, abra a pasta compartilhada no Drive e puxe para baixo para atualizar.",
-        "saf_autosync_timing_note" to "Sincronização assíncrona: as atualizações são salvas ~1,5 s após mudanças para que seu parceiro as receba quando abrir o Bloom — sem precisar estar online junto."
+        "saf_autosync_timing_note" to "Sincronização assíncrona: as atualizações são salvas ~1,5 s após mudanças para que seu parceiro as receba quando abrir o Bloom — sem precisar estar online junto.",
+        "recovery_backup_card_title" to "Arquivo de backup criptografado pessoal (Recomendado)",
+        "recovery_backup_card_body" to "Salve um arquivo de backup privado de toda a conta (bloom_owner_backup.bloom) no Google Drive. Diferente do Sync de Parceiro, ele mantém 100% das suas notas privadas e nunca é afetado se você revogar um parceiro.",
+        "recovery_backup_create_btn" to "Criar arquivo de backup pessoal",
+        "recovery_backup_change_btn" to "Alterar arquivo de backup pessoal",
+        "recovery_backup_ready_label" to "Arquivo de backup pessoal vinculado e pronto",
+        "recovery_restore_write_required" to "Selecione um arquivo de backup gravável no Google Drive (não somente leitura) para que o Bloom possa continuar fazendo backup da sua conta."
     )
 
     private val de = mapOf(
@@ -598,7 +622,7 @@ object AppStrings {
         "saf_encrypting_writing" to "Datei wird verschlüsselt und gespeichert...",
         "try_again" to "Erneut versuchen",
         "revoke_dialog_title" to "Partnerzugriff widerrufen?",
-        "revoke_dialog_saf_body" to "Dadurch wird Ihr Schlüssel rotiert und die geteilte Datei überschrieben, sodass Ihr vorheriger Partner Updates nicht mehr entschlüsseln kann.",
+        "revoke_dialog_saf_body" to "Dadurch wird Ihr Schlüssel rotiert und die geteilte Datei überschrieben, sodass die synchronisierten Daten Ihres Partners bei der nächsten Synchronisierung gelöscht werden. Ihr persönlicher Wiederherstellungsschlüssel und Ihr persönliches Backup bleiben unberührt.",
         "revoke_dialog_cloud_body" to "Dies trennt Ihren Partner sofort, löscht die geteilte Datei in Google Drive und rotiert Ihren Schlüssel.",
         "revoke_access_btn" to "Zugriff widerrufen",
         "revoke_access_new_code_btn" to "Widerrufen & neuen Code erstellen",
@@ -672,7 +696,13 @@ object AppStrings {
         "drive_walkthrough_step2" to "Tippen Sie auf Einstellungen ⚙️.",
         "drive_walkthrough_step3" to "Scrollen Sie zu Datennutzung und deaktivieren Sie \"Dateien nur über WLAN übertragen\".",
         "drive_walkthrough_step4" to "Für sofortige mobile Synchronisierung öffnen Sie den geteilten Ordner in Drive und ziehen Sie zum Aktualisieren nach unten.",
-        "saf_autosync_timing_note" to "Asynchroner Sync: Änderungen werden ~1,5 s nach Bearbeitung gespeichert, sodass Ihr Partner sie beim nächsten Öffnen von Bloom erhält – kein gleichzeitiges Online-Sein nötig."
+        "saf_autosync_timing_note" to "Asynchroner Sync: Änderungen werden ~1,5 s nach Bearbeitung gespeichert, sodass Ihr Partner sie beim nächsten Öffnen von Bloom erhält – kein gleichzeitiges Online-Sein nötig.",
+        "recovery_backup_card_title" to "Persönliche verschlüsselte Backupdatei (Empfohlen)",
+        "recovery_backup_card_body" to "Speichern Sie eine private Voll-Backup-Datei (bloom_owner_backup.bloom) in Google Drive. Im Gegensatz zum Partner-Sync bleiben 100 % Ihrer privaten Notizen erhalten und werden beim Widerrufen eines Partners nie beeinträchtigt.",
+        "recovery_backup_create_btn" to "Persönliche Backupdatei erstellen",
+        "recovery_backup_change_btn" to "Persönliche Backupdatei ändern",
+        "recovery_backup_ready_label" to "Persönliche Backupdatei verknüpft & bereit",
+        "recovery_restore_write_required" to "Bitte wählen Sie eine beschreibbare Backupdatei in Google Drive (nicht schreibgeschützt), damit Bloom Ihr Konto weiterhin sichern kann."
     )
 
     private val it = mapOf(
@@ -724,7 +754,7 @@ object AppStrings {
         "saf_encrypting_writing" to "Crittografia e salvataggio in corso...",
         "try_again" to "Riprova",
         "revoke_dialog_title" to "Revocare l'accesso del partner?",
-        "revoke_dialog_saf_body" to "Questa azione ruota la chiave di crittografia e sovrascrive il file condiviso così il partner precedente non potrà più decifrare gli aggiornamenti.",
+        "revoke_dialog_saf_body" to "Questa azione ruota la chiave di crittografia e sovrascrive il file condiviso così i dati sincronizzati del partner verranno cancellati alla sua prossima sincronizzazione. La tua chiave di recupero personale e il backup personale restano intatti.",
         "revoke_dialog_cloud_body" to "Questa azione disconnette subito il partner, elimina il file da Google Drive e ruota la chiave di crittografia.",
         "revoke_access_btn" to "Revoca accesso",
         "revoke_access_new_code_btn" to "Revoca e crea nuovo codice",
@@ -798,7 +828,13 @@ object AppStrings {
         "drive_walkthrough_step2" to "Tocca Impostazioni ⚙️.",
         "drive_walkthrough_step3" to "Scorri fino a Utilizzo dati e disattiva \"Trasferisci file solo tramite Wi-Fi\".",
         "drive_walkthrough_step4" to "Per sincronizzare subito con i dati mobili, apri la cartella condivisa in Drive e scorri verso il basso per aggiornare.",
-        "saf_autosync_timing_note" to "Sincronizzazione asincrona: gli aggiornamenti vengono salvati ~1,5 s dopo le modifiche così il partner li riceve alla prossima apertura di Bloom, senza essere online insieme."
+        "saf_autosync_timing_note" to "Sincronizzazione asincrona: gli aggiornamenti vengono salvati ~1,5 s dopo le modifiche così il partner li riceve alla prossima apertura di Bloom, senza essere online insieme.",
+        "recovery_backup_card_title" to "File di backup crittografato personale (Consigliato)",
+        "recovery_backup_card_body" to "Salva un file di backup privato completo dell'account (bloom_owner_backup.bloom) su Google Drive. A differenza della sincronizzazione partner, conserva il 100% delle tue note private e non viene mai toccato se revochi un partner.",
+        "recovery_backup_create_btn" to "Crea file di backup personale",
+        "recovery_backup_change_btn" to "Cambia file di backup personale",
+        "recovery_backup_ready_label" to "File di backup personale collegato e pronto",
+        "recovery_restore_write_required" to "Seleziona un file di backup scrivibile su Google Drive (non di sola lettura) affinché Bloom possa continuare a eseguire il backup del tuo account."
     )
 
     private val ru = mapOf(
@@ -850,7 +886,7 @@ object AppStrings {
         "saf_encrypting_writing" to "Шифрование и запись файла...",
         "try_again" to "Повторить",
         "revoke_dialog_title" to "Отозвать доступ партнера?",
-        "revoke_dialog_saf_body" to "Ключ шифрования будет заменен, а общий файл перезаписан — прежний партнер больше не сможет расшифровать обновления.",
+        "revoke_dialog_saf_body" to "Ключ шифрования будет заменен, а общий файл перезаписан — синхронизированные данные партнера будут стерты при его следующей синхронизации. Ваш личный ключ восстановления и личная резервная копия останутся нетронутыми.",
         "revoke_dialog_cloud_body" to "Партнер будет отключен, общий файл удален из Google Drive, а ключ шифрования заменен.",
         "revoke_access_btn" to "Отозвать доступ",
         "revoke_access_new_code_btn" to "Отозвать и создать новый код",
@@ -924,7 +960,13 @@ object AppStrings {
         "drive_walkthrough_step2" to "Нажмите Настройки ⚙️.",
         "drive_walkthrough_step3" to "Прокрутите до раздела Передача данных и отключите «Передавать файлы только по Wi-Fi».",
         "drive_walkthrough_step4" to "Для мгновенной синхронизации по мобильной сети откройте общую папку в Диске и потяните вниз для обновления.",
-        "saf_autosync_timing_note" to "Асинхронная синхронизация: изменения сохраняются примерно через 1,5 с после правки, и партнер получит их при следующем открытии Bloom — быть онлайн одновременно не нужно."
+        "saf_autosync_timing_note" to "Асинхронная синхронизация: изменения сохраняются примерно через 1,5 с после правки, и партнер получит их при следующем открытии Bloom — быть онлайн одновременно не нужно.",
+        "recovery_backup_card_title" to "Личный зашифрованный файл резервной копии (рекомендуется)",
+        "recovery_backup_card_body" to "Сохраните приватный полный файл резервной копии (bloom_owner_backup.bloom) на Google Диске. В отличие от синхронизации с партнером, он хранит 100% ваших личных заметок и не затрагивается при отзыве доступа партнера.",
+        "recovery_backup_create_btn" to "Создать личный файл резервной копии",
+        "recovery_backup_change_btn" to "Изменить личный файл резервной копии",
+        "recovery_backup_ready_label" to "Личный файл резервной копии привязан и готов",
+        "recovery_restore_write_required" to "Выберите доступный для записи файл резервной копии на Google Диске (не только для чтения), чтобы Bloom мог продолжать резервное копирование вашего аккаунта."
     )
 
     private val hi = mapOf(
@@ -976,7 +1018,7 @@ object AppStrings {
         "saf_encrypting_writing" to "एन्क्रिप्ट कर फ़ाइल सहेजी जा रही है...",
         "try_again" to "पुनः प्रयास करें",
         "revoke_dialog_title" to "पार्टनर एक्सेस रद्द करें?",
-        "revoke_dialog_saf_body" to "यह आपकी एन्क्रिप्शन कुंजी बदलता है और साझा फ़ाइल को ओवरराइट करता है ताकि पिछला पार्टनर अपडेट डिक्रिप्ट न कर सके।",
+        "revoke_dialog_saf_body" to "यह आपकी एन्क्रिप्शन कुंजी बदलता है और साझा फ़ाइल को ओवरराइट करता है ताकि अगली सिंक पर आपके पार्टनर का सिंक किया गया डेटा मिट जाए। आपकी व्यक्तिगत रिकवरी कुंजी और व्यक्तिगत बैकअप सुरक्षित व अप्रभावित रहते हैं।",
         "revoke_dialog_cloud_body" to "यह तुरंत आपके पार्टनर को डिस्कनेक्ट करता है, Google Drive फ़ाइल हटाता है और एन्क्रिप्शन कुंजी बदलता है।",
         "revoke_access_btn" to "एक्सेस रद्द करें",
         "revoke_access_new_code_btn" to "एक्सेस रद्द करें और नया कोड बनाएं",
@@ -1050,7 +1092,13 @@ object AppStrings {
         "drive_walkthrough_step2" to "सेटिंग्स ⚙️ पर टैप करें।",
         "drive_walkthrough_step3" to "डेटा उपयोग पर स्क्रॉल करें और \"केवल Wi-Fi पर फ़ाइलें ट्रांसफ़र करें\" को बंद (OFF) करें।",
         "drive_walkthrough_step4" to "कभी भी तुरंत मोबाइल सिंक के लिए, Drive में साझा फ़ोल्डर खोलें और रीफ़्रेश करने के लिए नीचे खींचें।",
-        "saf_autosync_timing_note" to "असिंक्रोनस सिंक: बदलाव के ~1.5 सेकंड बाद अपडेट सेव हो जाते हैं ताकि आपका पार्टनर अगली बार Bloom खोलने पर उन्हें प्राप्त कर सके—एक साथ ऑनलाइन रहने की ज़रूरत नहीं।"
+        "saf_autosync_timing_note" to "असिंक्रोनस सिंक: बदलाव के ~1.5 सेकंड बाद अपडेट सेव हो जाते हैं ताकि आपका पार्टनर अगली बार Bloom खोलने पर उन्हें प्राप्त कर सके—एक साथ ऑनलाइन रहने की ज़रूरत नहीं।",
+        "recovery_backup_card_title" to "व्यक्तिगत एन्क्रिप्टेड बैकअप फ़ाइल (अनुशंसित)",
+        "recovery_backup_card_body" to "Google Drive में एक निजी पूर्ण-खाता बैकअप फ़ाइल (bloom_owner_backup.bloom) सहेजें। पार्टनर सिंक के विपरीत, यह आपके 100% निजी नोट्स सुरक्षित रखता है और पार्टनर को हटाने पर भी प्रभावित नहीं होता।",
+        "recovery_backup_create_btn" to "व्यक्तिगत बैकअप फ़ाइल बनाएं",
+        "recovery_backup_change_btn" to "व्यक्तिगत बैकअप फ़ाइल बदलें",
+        "recovery_backup_ready_label" to "व्यक्तिगत बैकअप फ़ाइल लिंक और तैयार है",
+        "recovery_restore_write_required" to "कृपया Google Drive में लिखने योग्य बैकअप फ़ाइल चुनें (केवल-पठनीय नहीं) ताकि Bloom आपके खाते का बैकअप जारी रख सके।"
     )
 
     private val ar = mapOf(
@@ -1102,7 +1150,7 @@ object AppStrings {
         "saf_encrypting_writing" to "جارٍ التشفير وحفظ الملف...",
         "try_again" to "حاول مرة أخرى",
         "revoke_dialog_title" to "إلغاء وصول الشريك؟",
-        "revoke_dialog_saf_body" to "سيتم تدوير مفتاح التشفير واستبدال الملف المشترك حتى لا يتمكن الشريك السابق من فك تشفير التحديثات.",
+        "revoke_dialog_saf_body" to "سيتم تدوير مفتاح التشفير واستبدال الملف المشترك لمسح بيانات شريكك المتزامنة عند المزامنة التالية، بينما يبقى مفتاح الاسترداد الشخصي ونسختك الاحتياطية الشخصية دون تغيير.",
         "revoke_dialog_cloud_body" to "سيتم فصل الشريك فورًا وحذف الملف المشترك من Google Drive وتدوير مفتاح التشفير.",
         "revoke_access_btn" to "إلغاء الوصول",
         "revoke_access_new_code_btn" to "إلغاء الوصول وإنشاء رمز جديد",
@@ -1176,7 +1224,13 @@ object AppStrings {
         "drive_walkthrough_step2" to "اضغط على الإعدادات ⚙️.",
         "drive_walkthrough_step3" to "مرر إلى استخدام البيانات وأوقف تشغيل \"نقل الملفات عبر شبكة Wi-Fi فقط\".",
         "drive_walkthrough_step4" to "للمزامنة الفورية عبر بيانات الهاتف في أي وقت، افتح المجلد المشترك في Drive واسحب للأسفل للتحديث.",
-        "saf_autosync_timing_note" to "مزامنة غير متزامنة: تُحفظ التحديثات بعد ~1.5 ثانية من التعديل ليحصل عليها شريكك عند فتح Bloom لاحقًا—لا حاجة للاتصال معًا في الوقت نفسه."
+        "saf_autosync_timing_note" to "مزامنة غير متزامنة: تُحفظ التحديثات بعد ~1.5 ثانية من التعديل ليحصل عليها شريكك عند فتح Bloom لاحقًا—لا حاجة للاتصال معًا في الوقت نفسه.",
+        "recovery_backup_card_title" to "ملف نسخ احتياطي مشفر شخصي (موصى به)",
+        "recovery_backup_card_body" to "احفظ ملف نسخ احتياطي خاصاً وكاملاً للحساب (bloom_owner_backup.bloom) في Google Drive. بخلاف مزامنة الشريك، يحتفظ هذا الملف بـ 100% من ملاحظاتك الخاصة ولا يتأثر أبداً عند إلغاء وصول الشريك.",
+        "recovery_backup_create_btn" to "إنشاء ملف نسخ احتياطي شخصي",
+        "recovery_backup_change_btn" to "تغيير ملف النسخ الاحتياطي الشخصي",
+        "recovery_backup_ready_label" to "تم ربط ملف النسخ الاحتياطي الشخصي وهو جاهز",
+        "recovery_restore_write_required" to "يرجى اختيار ملف نسخ احتياطي قابل للكتابة في Google Drive (وليس للقراءة فقط) حتى يتمكن Bloom من متابعة نسخ حسابك احتياطياً."
     )
 
     private val ja = mapOf(
@@ -1228,7 +1282,7 @@ object AppStrings {
         "saf_encrypting_writing" to "暗号化してファイルに書き込み中...",
         "try_again" to "再試行",
         "revoke_dialog_title" to "パートナーのアクセスを取り消しますか？",
-        "revoke_dialog_saf_body" to "暗号化キーをローテーションして共有ファイルを上書きするため、以前のパートナーは新しいコードを共有するまで復号できなくなります。",
+        "revoke_dialog_saf_body" to "暗号化キーをローテーションして共有ファイルを上書きするため、パートナーの同期データは次回同期時に消去されます。個人用リカバリーキーと個人バックアップファイルはそのまま保持されます。",
         "revoke_dialog_cloud_body" to "パートナーを直ちに切断し、Google Driveの共有ファイルを削除して暗号化キーをローテーションします。",
         "revoke_access_btn" to "アクセスを取り消す",
         "revoke_access_new_code_btn" to "アクセスを取り消して新しいコードを作成",
@@ -1302,7 +1356,13 @@ object AppStrings {
         "drive_walkthrough_step2" to "設定 ⚙️ をタップします。",
         "drive_walkthrough_step3" to "データ使用量までスクロールし、「Wi-Fi経由でのみファイルを転送」をオフにします。",
         "drive_walkthrough_step4" to "モバイル通信ですぐに同期したいときは、Drive内の共有フォルダを開いて下に引っ張り更新します。",
-        "saf_autosync_timing_note" to "非同期シンク：変更から約1.5秒後に保存されるため、パートナーが次にBloomを開いたときに更新を受け取れます（同時オンライン不要）。"
+        "saf_autosync_timing_note" to "非同期シンク：変更から約1.5秒後に保存されるため、パートナーが次にBloomを開いたときに更新を受け取れます（同時オンライン不要）。",
+        "recovery_backup_card_title" to "個人用暗号化バックアップファイル（推奨）",
+        "recovery_backup_card_body" to "アカウント全体のプライベートなバックアップファイル（bloom_owner_backup.bloom）をGoogleドライブに保存します。パートナー同期とは異なり、すべてのプライベートメモを保持し、パートナー解除の影響を受けません。",
+        "recovery_backup_create_btn" to "個人用バックアップファイルを作成",
+        "recovery_backup_change_btn" to "個人用バックアップファイルを変更",
+        "recovery_backup_ready_label" to "個人用バックアップファイル連携済み",
+        "recovery_restore_write_required" to "アカウントのバックアップを継続できるよう、Googleドライブで読み取り専用ではない書き込み可能なバックアップファイルを選択してください。"
     )
 
     private val zh = mapOf(
@@ -1354,7 +1414,7 @@ object AppStrings {
         "saf_encrypting_writing" to "正在加密并写入同步文件...",
         "try_again" to "重试",
         "revoke_dialog_title" to "撤销伴侣访问权限？",
-        "revoke_dialog_saf_body" to "这会轮换您的加密密钥并覆盖共享同步文件，之前的伴侣在您分享新配对码前将无法解密更新。",
+        "revoke_dialog_saf_body" to "这会轮换您的加密密钥并覆盖共享同步文件，伴侣在下次同步时其已同步的数据将被清除，而您的个人恢复密钥和个人备份文件将保持完好。",
         "revoke_dialog_cloud_body" to "这会立即断开您的伴侣，删除 Google Drive 上的共享文件并轮换您的加密密钥。",
         "revoke_access_btn" to "撤销访问",
         "revoke_access_new_code_btn" to "撤销访问并创建新代码",
@@ -1428,7 +1488,13 @@ object AppStrings {
         "drive_walkthrough_step2" to "点击设置 ⚙️。",
         "drive_walkthrough_step3" to "滚动到流量使用情况，关闭“仅通过 WLAN 传输文件”。",
         "drive_walkthrough_step4" to "若要随时通过移动数据立即同步，请在 Drive 中打开共享文件夹并下拉刷新。",
-        "saf_autosync_timing_note" to "异步同步：更改后约 1.5 秒自动保存更新，伴侣下次打开 Bloom 即可收到，无需同时在线。"
+        "saf_autosync_timing_note" to "异步同步：更改后约 1.5 秒自动保存更新，伴侣下次打开 Bloom 即可收到，无需同时在线。",
+        "recovery_backup_card_title" to "个人加密备份文件（推荐）",
+        "recovery_backup_card_body" to "在 Google Drive 中保存私密的完整账户备份文件 (bloom_owner_backup.bloom)。与伴侣同步不同，它会完整保留 100% 的私人笔记，且在撤销伴侣权限时不受任何影响。",
+        "recovery_backup_create_btn" to "创建个人备份文件",
+        "recovery_backup_change_btn" to "更改个人备份文件",
+        "recovery_backup_ready_label" to "个人备份文件已链接并就绪",
+        "recovery_restore_write_required" to "请在 Google Drive 中选择可写入的备份文件（非只读），以便 Bloom 继续备份您的账户。"
     )
 
     private val translations = mapOf(

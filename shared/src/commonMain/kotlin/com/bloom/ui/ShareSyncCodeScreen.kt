@@ -1,3 +1,5 @@
+@file:OptIn(kotlin.time.ExperimentalTime::class)
+
 package com.bloom.ui
 
 import androidx.compose.animation.AnimatedContent
@@ -39,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.time.Clock
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,7 +73,9 @@ fun ShareSyncCodeScreen(
     var showRevokeConfirmDialog by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isPaired by remember {
-        mutableStateOf(!storage.getSafFileUri().isNullOrBlank())
+        mutableStateOf(
+            !storage.getSafFileUri().isNullOrBlank() && storage.getLastSyncTimestamp() > 0L
+        )
     }
     val scope = rememberCoroutineScope()
 
@@ -85,9 +90,11 @@ fun ShareSyncCodeScreen(
             storage.saveSyncProviderMode(SyncProviderMode.SAF_FILE)
             storage.saveSyncRole(SyncRole.OWNER)
             storage.saveLastUploadedContentHash(null)
+            storage.saveLastSyncTimestamp(0L)
             safFileUri = uri
             safPermissionTick++
             syncCode = null
+            isPaired = false
             errorMessage = null
             onProviderModeChanged(SyncProviderMode.SAF_FILE)
         }
@@ -166,6 +173,7 @@ fun ShareSyncCodeScreen(
                 if (generatedCode.isEmpty()) {
                     errorMessage = AppStrings.get("pairing_code_gen_failed")
                 } else {
+                    storage.saveLastSyncTimestamp(Clock.System.now().toEpochMilliseconds())
                     isPaired = true
                     showCopiedToast = false
                     syncCode = generatedCode
@@ -220,6 +228,7 @@ fun ShareSyncCodeScreen(
                                     errorMessage = null
                                     isPaired = false
                                     storage.savePartnerEmail("")
+                                    storage.saveLastSyncTimestamp(0L)
                                 } else {
                                     errorMessage = AppStrings.get("revoke_failed")
                                 }

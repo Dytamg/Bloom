@@ -56,6 +56,10 @@ interface SyncKeyValueStore : SyncUploadStateStore {
     fun saveLastUploadedContentHash(hash: String?) {}
     fun getLastImportedVersion(): Long = 0L
     fun saveLastImportedVersion(version: Long) {}
+    fun getRecoverySecretKey(): ByteArray? = null
+    fun saveRecoverySecretKey(key: ByteArray) {}
+    fun getRecoverySafUri(): String? = null
+    fun saveRecoverySafUri(uri: String?) {}
 }
 
 internal class SecureStorageSyncKeyValueStore(
@@ -90,6 +94,10 @@ internal class SecureStorageSyncKeyValueStore(
     override fun saveLastUploadedContentHash(hash: String?) = storage.saveLastUploadedContentHash(hash)
     override fun getLastImportedVersion(): Long = storage.getLastImportedVersion()
     override fun saveLastImportedVersion(version: Long) = storage.saveLastImportedVersion(version)
+    override fun getRecoverySecretKey(): ByteArray? = storage.getRecoverySecretKey()
+    override fun saveRecoverySecretKey(key: ByteArray) = storage.saveRecoverySecretKey(key)
+    override fun getRecoverySafUri(): String? = storage.getRecoverySafUri()
+    override fun saveRecoverySafUri(uri: String?) = storage.saveRecoverySafUri(uri)
 }
 
 internal class PendingSyncCoordinator(
@@ -139,7 +147,8 @@ class SyncManager(
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val cycleTracker: CycleTracker? = null,
     private val backgroundSyncScheduler: SyncUploadScheduler? = null,
-    private val changeDebounceMs: Long = 1_000L
+    private val changeDebounceMs: Long = 1_000L,
+    private val recoveryBlobClient: SyncBlobClient? = null
 ) {
     constructor(
         database: BloomDatabase,
@@ -149,7 +158,8 @@ class SyncManager(
         scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
         cycleTracker: CycleTracker? = null,
         backgroundSyncScheduler: SyncUploadScheduler? = null,
-        changeDebounceMs: Long = 1_000L
+        changeDebounceMs: Long = 1_000L,
+        recoveryBlobClient: SyncBlobClient? = null
     ) : this(
         database = database,
         rustBridge = RustSyncCryptoBridge(rustBridge),
@@ -158,7 +168,8 @@ class SyncManager(
         scope = scope,
         cycleTracker = cycleTracker,
         backgroundSyncScheduler = backgroundSyncScheduler,
-        changeDebounceMs = changeDebounceMs
+        changeDebounceMs = changeDebounceMs,
+        recoveryBlobClient = recoveryBlobClient
     )
     sealed interface UploadOutcome {
         data class Success(val fileId: String) : UploadOutcome
@@ -221,7 +232,9 @@ class SyncManager(
             SyncRole.OWNER -> true
             SyncRole.PARTNER -> false
             SyncRole.NONE -> storage.getTargetSyncId().isNullOrEmpty() &&
-                (!storage.getUserId().isNullOrEmpty() || !storage.getSafFileUri().isNullOrBlank())
+                (!storage.getUserId().isNullOrEmpty() ||
+                    !storage.getSafFileUri().isNullOrBlank() ||
+                    !storage.getRecoverySafUri().isNullOrBlank())
         }
     }
 
@@ -318,6 +331,16 @@ class SyncManager(
         return prepareAndUploadPayload() != null
     }
 
+    suspend fun onPartnerPermissionsUpdated(permissions: PartnerPermissions) {
+        rustBridge.savePartnerPermissions(permissions)
+        storage.savePartnerPermissionsJson(AppJson.encodeToString(permissions))
+        storage.saveLastUploadedContentHash(null)
+        val ownerMode = isOwnerMode()
+        hasPendingChanges.value = ownerMode
+        pendingSyncCoordinator.markPendingAndSchedule(ownerMode)
+        prepareAndUploadPayload()
+    }
+
     suspend fun prepareAndUploadPayload(): String? = withContext(Dispatchers.IO) {
         uploadMutex.withLock {
             if (!isOwnerMode()) {
@@ -385,6 +408,14 @@ class SyncManager(
         }
     }
 
+    private fun hasPriorSyncState(): Boolean =
+        storage.getLastSyncTimestamp() > 0L || !storage.getLastUploadedContentHash().isNullOrBlank()
+
+    private fun resolveRecoveryKeyBytes(): ByteArray? {
+        return storage.getRecoverySecretKey()?.takeIf { it.isNotEmpty() }
+            ?: storage.getSyncSecretKey()?.takeIf { it.isNotEmpty() }
+    }
+
     private suspend fun executeUploadLocked(): UploadOutcome {
         if (!isOwnerMode()) {
             hasPendingChanges.value = false
@@ -393,13 +424,20 @@ class SyncManager(
         }
         hasPendingChanges.value = false
 
-        val precheck = validateUploadPreconditions()
-        if (precheck != null) return precheck
+        val hasPartnerTarget = !storage.getSafFileUri().isNullOrBlank()
+        val hasRecoveryTarget = recoveryBlobClient != null && !storage.getRecoverySafUri().isNullOrBlank()
+        if (!hasPartnerTarget && !hasRecoveryTarget) {
+            handleMissingSafUri(hasPriorSyncState())
+            return UploadOutcome.NoOp
+        }
 
-        val encryptionKeyBytes = storage.getSyncSecretKey() ?: return UploadOutcome.NoOp
-
+        val mark = TimeSource.Monotonic.markNow()
         return try {
-            executeUploadWithKey(encryptionKeyBytes)
+            val outcome = performDualVaultUpload(hasPartnerTarget, hasRecoveryTarget)
+            if (outcome is UploadOutcome.Success) {
+                _lastUploadDurationMs.value = mark.elapsedNow().inWholeMilliseconds
+            }
+            outcome
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -407,20 +445,78 @@ class SyncManager(
         }
     }
 
-    private fun validateUploadPreconditions(): UploadOutcome? {
-        val hasPriorSync = storage.getLastSyncTimestamp() > 0L || !storage.getLastUploadedContentHash().isNullOrBlank()
-        if (storage.getSafFileUri().isNullOrBlank()) {
-            handleMissingSafUri(hasPriorSync)
-            return UploadOutcome.NoOp
+    private suspend fun performDualVaultUpload(
+        hasPartnerTarget: Boolean,
+        hasRecoveryTarget: Boolean
+    ): UploadOutcome {
+        val nowMs = Clock.System.now().toEpochMilliseconds()
+        val partnerOutcome = if (hasPartnerTarget) uploadPartnerTarget(nowMs) else UploadOutcome.NoOp
+        val partnerFailed = partnerOutcome !is UploadOutcome.Success && partnerOutcome !is UploadOutcome.NoOp
+        val recoveryOutcome = if (hasRecoveryTarget) uploadRecoveryTarget(nowMs, partnerFailed) else UploadOutcome.NoOp
+        return resolveDualVaultOutcome(partnerOutcome, recoveryOutcome)
+    }
+
+    private fun resolveDualVaultOutcome(
+        partnerOutcome: UploadOutcome,
+        recoveryOutcome: UploadOutcome
+    ): UploadOutcome {
+        if (partnerOutcome !is UploadOutcome.Success && partnerOutcome !is UploadOutcome.NoOp) {
+            return partnerOutcome
         }
+        if (recoveryOutcome !is UploadOutcome.Success && recoveryOutcome !is UploadOutcome.NoOp) {
+            return recoveryOutcome
+        }
+        return if (partnerOutcome is UploadOutcome.Success) partnerOutcome else recoveryOutcome
+    }
+
+    private suspend fun uploadPartnerTarget(nowMs: Long): UploadOutcome {
         val encryptionKeyBytes = storage.getSyncSecretKey()
         if (encryptionKeyBytes == null || encryptionKeyBytes.isEmpty()) {
             encryptionKeyBytes?.fill(0)
-            handleMissingKey(hasPriorSync)
+            handleMissingKey(hasPriorSyncState())
             return UploadOutcome.NoOp
         }
-        encryptionKeyBytes.fill(0)
-        return null
+        return executePartnerUploadWithKey(encryptionKeyBytes, nowMs)
+    }
+
+    private suspend fun uploadRecoveryTarget(nowMs: Long, preserveWarning: Boolean): UploadOutcome {
+        val client = recoveryBlobClient ?: return UploadOutcome.NoOp
+        val recoveryKeyBytes = resolveRecoveryKeyBytes()
+        if (recoveryKeyBytes == null) {
+            handleMissingKey(hasPriorSyncState())
+            return UploadOutcome.NoOp
+        }
+        return try {
+            @OptIn(ExperimentalEncodingApi::class)
+            val keyBase64 = Base64.Default.encode(recoveryKeyBytes)
+            val backupJson = buildFullOwnerBackupPayload(nextPayloadVersion(nowMs)).decodeToString()
+            val encryptedBase64 = rustBridge.encryptForSync(backupJson, keyBase64)
+            if (encryptedBase64.isEmpty()) return UploadOutcome.PermanentFailure(null)
+            val result = client.pushSyncBlob(
+                encryptedData = encryptedBase64.encodeToByteArray(),
+                preferredFileId = "saf_recovery_blob",
+                partnerEmail = null,
+                onPreferredFileNotFound = null
+            )
+            handleRecoveryUploadPushResult(result, nowMs, preserveWarning)
+        } finally {
+            recoveryKeyBytes.fill(0)
+        }
+    }
+
+    private fun handleRecoveryUploadPushResult(
+        result: String?,
+        nowMs: Long,
+        preserveWarning: Boolean
+    ): UploadOutcome {
+        return if (result != null) {
+            if (!preserveWarning) clearStatusFlags()
+            recordSuccessfulSyncWallclock(nowMs)
+            UploadOutcome.Success("saf_recovery_blob")
+        } else {
+            _syncWarning.value = "Failed to write recovery backup file."
+            UploadOutcome.RetryableFailure(null)
+        }
     }
 
     private fun handleMissingSafUri(hasPriorSync: Boolean) {
@@ -465,22 +561,19 @@ class SyncManager(
         return UploadOutcome.Success(targetId)
     }
 
-    private suspend fun executeUploadWithKey(encryptionKeyBytes: ByteArray): UploadOutcome {
-        val mark = TimeSource.Monotonic.markNow()
+    private suspend fun executePartnerUploadWithKey(
+        encryptionKeyBytes: ByteArray,
+        nowMs: Long
+    ): UploadOutcome {
         return try {
-            val nowMs = Clock.System.now().toEpochMilliseconds()
             val payloadObj = buildSyncPayload(nowMs)
             val canonicalHash = computeCanonicalHash(payloadObj)
             val existingTarget = establishedTargetId()
-            val outcome = if (existingTarget != null && canonicalHash == storage.getLastUploadedContentHash()) {
+            if (existingTarget != null && canonicalHash == storage.getLastUploadedContentHash()) {
                 handleSkippedUpload(existingTarget, nowMs)
             } else {
                 performEncryptedUpload(payloadObj, canonicalHash, encryptionKeyBytes)
             }
-            if (outcome is UploadOutcome.Success) {
-                _lastUploadDurationMs.value = mark.elapsedNow().inWholeMilliseconds
-            }
-            outcome
         } finally {
             encryptionKeyBytes.fill(0)
         }
@@ -497,8 +590,9 @@ class SyncManager(
         val encryptedBase64 = rustBridge.encryptForSync(payloadJson, encryptionKeyBase64)
         if (encryptedBase64.isEmpty()) return UploadOutcome.PermanentFailure(null)
 
+        val wrappedPayload = wrapSyncEnvelope(encryptionKeyBytes, encryptedBase64)
         val result = googleDriveManager.pushSyncBlob(
-            encryptedData = encryptedBase64.encodeToByteArray(),
+            encryptedData = wrappedPayload.encodeToByteArray(),
             preferredFileId = SAF_SYNC_TARGET_ID,
             partnerEmail = null,
             onPreferredFileNotFound = null
@@ -524,15 +618,58 @@ class SyncManager(
         }
     }
 
-    private fun buildSyncPayload(nowMs: Long): SyncPayload {
-        val permissions = rustBridge.getPartnerPermissions()
-        val bc = queries.getBirthControl().executeAsOneOrNull()
-        val entries = queries.selectAllEntries().executeAsList()
-        val pts = queries.selectAllPregnancyTests().executeAsList()
-        val reminders = queries.selectAllReminders().executeAsList()
+    private data class LocalSyncSnapshot(
+        val permissions: PartnerPermissions,
+        val birthControl: com.bloom.db.BirthControl?,
+        val entries: List<com.bloom.db.CycleEntry>,
+        val pregnancyTests: List<com.bloom.db.PregnancyTest>,
+        val reminders: List<com.bloom.db.Reminder>
+    )
 
-        val filteredEntries = entries.mapNotNull { mapAndFilterEntry(it, permissions) }
-        val filteredReminders = reminders.filter { rm ->
+    private fun readLocalSyncSnapshot(): LocalSyncSnapshot {
+        return LocalSyncSnapshot(
+            permissions = rustBridge.getPartnerPermissions(),
+            birthControl = queries.getBirthControl().executeAsOneOrNull(),
+            entries = queries.selectAllEntries().executeAsList(),
+            pregnancyTests = queries.selectAllPregnancyTests().executeAsList(),
+            reminders = queries.selectAllReminders().executeAsList()
+        )
+    }
+
+    fun buildFullOwnerBackupPayload(payloadVersion: Long): ByteArray {
+        val snapshot = readLocalSyncSnapshot()
+        val nowMs = Clock.System.now().toEpochMilliseconds()
+        val payload = SyncPayload(
+            lastUpdated = nowMs,
+            birthControl = snapshot.birthControl?.let { SyncBirthControl(it.type, it.isActive ?: true, it.reminderTime) },
+            entries = snapshot.entries.map {
+                SyncEntry(
+                    date = it.date,
+                    intensity = it.intensity?.toInt() ?: 0,
+                    notes = it.notes,
+                    sexualRelations = it.sexualRelations,
+                    painLevel = it.painLevel?.toInt(),
+                    symptoms = it.symptoms
+                )
+            },
+            pregnancyTests = snapshot.pregnancyTests.map { SyncPregnancyTest(it.date, it.result) },
+            reminders = snapshot.reminders.map {
+                SyncReminder(it.type, it.frequency, it.timeOfDay, it.nextDate, it.isActive ?: true)
+            },
+            permissions = snapshot.permissions,
+            payloadVersion = payloadVersion,
+            ownerUserId = storage.getUserId(),
+            isFullOwnerBackup = true
+        )
+        return AppJson.encodeToString(payload).encodeToByteArray()
+    }
+
+    private fun buildSyncPayload(nowMs: Long): SyncPayload {
+        val snapshot = readLocalSyncSnapshot()
+        val permissions = snapshot.permissions
+
+        val filteredEntries = snapshot.entries.mapNotNull { mapAndFilterEntry(it, permissions) }
+        val filteredReminders = snapshot.reminders.filter { rm ->
             if (rm.type.replace(" ", "").equals("PregnancyTest", ignoreCase = true)) {
                 permissions.sharePregnancyTests
             } else {
@@ -543,12 +680,16 @@ class SyncManager(
         return SyncPayload(
             lastUpdated = nowMs,
             birthControl = if (permissions.shareBirthControl) {
-                bc?.let { SyncBirthControl(it.type, it.isActive ?: true, it.reminderTime) }
+                snapshot.birthControl?.let { SyncBirthControl(it.type, it.isActive ?: true, it.reminderTime) }
             } else {
                 null
             },
             entries = filteredEntries,
-            pregnancyTests = if (permissions.sharePregnancyTests) pts.map { SyncPregnancyTest(it.date, it.result) } else emptyList(),
+            pregnancyTests = if (permissions.sharePregnancyTests) {
+                snapshot.pregnancyTests.map { SyncPregnancyTest(it.date, it.result) }
+            } else {
+                emptyList()
+            },
             reminders = filteredReminders,
             permissions = permissions,
             payloadVersion = nextPayloadVersion(nowMs)
@@ -672,7 +813,7 @@ class SyncManager(
             if (encryptedBase64 == "REVOKED") {
                 return handleRevokedBlob(isOwner)
             }
-            val outcome = processPulledBlob(encryptedBase64, forceResync)
+            val outcome = processPulledBlob(encryptedBase64, isOwner, forceResync)
             if (outcome == PullOutcome.Success) {
                 _lastPullDurationMs.value = mark.elapsedNow().inWholeMilliseconds
             }
@@ -704,15 +845,29 @@ class SyncManager(
         return PullOutcome.PermanentFailure(null)
     }
 
-    private fun processPulledBlob(encryptedBase64: String, forceResync: Boolean): PullOutcome {
+    private fun isPartnerKeyMismatched(remoteKeyId: String): Boolean {
+        val partnerKey = storage.getSyncSecretKey() ?: return false
+        return try {
+            partnerKey.isNotEmpty() && computeSyncKeyId(partnerKey) != remoteKeyId
+        } finally {
+            partnerKey.fill(0)
+        }
+    }
+
+    private fun processPulledBlob(
+        encryptedBase64: String,
+        isOwner: Boolean,
+        forceResync: Boolean
+    ): PullOutcome {
+        val (remoteKeyId, innerCiphertext) = unwrapSyncEnvelope(encryptedBase64)
+        if (!isOwner && remoteKeyId != null && isPartnerKeyMismatched(remoteKeyId)) {
+            return handleRevokedBlob(isOwner = false)
+        }
         val previousWarning = _syncWarning.value
         _syncWarning.value = null
-        val success = importEncryptedSyncPayloadInternal(encryptedBase64, forceResync = forceResync)
+        val success = importEncryptedSyncPayloadInternal(innerCiphertext, forceResync = forceResync)
         return if (success) {
-            _syncWarning.value = null
-            _syncAuthRequired.value = false
-            _safAccessLost.value = false
-            _syncStatusMessage.value = null
+            clearStatusFlags()
             recordSuccessfulSyncWallclock()
             PullOutcome.Success
         } else {
@@ -749,6 +904,7 @@ class SyncManager(
         }
         storage.saveTargetSyncId("")
         storage.saveSyncSecretKey(ByteArray(0))
+        storage.saveSafFileUri(null)
         storage.savePartnerPermissionsJson("")
         storage.saveLastSyncTimestamp(0L)
         storage.saveLastSuccessfulSyncWallclock(0L)
@@ -757,7 +913,7 @@ class SyncManager(
         backgroundSyncScheduler?.cancelPartnerPull()
         cycleTracker?.refreshCycleState()
         _lastSuccessfulSyncWallclock.value = 0L
-        _syncWarning.value = null
+        _syncWarning.value = "Partner access was revoked. Connect with a new Sync Code."
         _syncAuthRequired.value = false
         _safAccessLost.value = false
         _syncStatusMessage.value = null
@@ -797,29 +953,110 @@ class SyncManager(
         }
 
         val payload = decodeAndValidatePayloadHeader(rawJson, forceResync) ?: return false
-        val validatedData = validatePayloadItems(payload) ?: return false
+        return applyValidatedPayload(payload)
+    }
 
+    private fun applyValidatedPayload(payload: SyncPayload): Boolean {
+        val validatedData = validatePayloadItems(payload) ?: return false
         payload.permissions?.let {
             storage.savePartnerPermissionsJson(AppJson.encodeToString(it))
             rustBridge.savePartnerPermissions(it)
         }
-
         commitPayloadToDatabase(payload, validatedData)
         cycleTracker?.refreshCycleState()
-        storage.saveLastSyncTimestamp(payload.lastUpdated)
+        if (payload.lastUpdated > 0L) {
+            storage.saveLastSyncTimestamp(payload.lastUpdated)
+        }
         if (payload.payloadVersion > 0L) {
             storage.saveLastImportedVersion(payload.payloadVersion)
         }
         return true
     }
 
-    private fun decodeAndValidatePayloadHeader(rawJson: String, forceResync: Boolean): SyncPayload? {
-        val payload = try {
+    suspend fun restoreOwnerBackup(): Boolean = uploadMutex.withLock {
+        withContext(Dispatchers.IO) {
+            try {
+                restoreOwnerBackupLocked()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mapPullExceptionToOutcome(e)
+                false
+            }
+        }
+    }
+
+    private suspend fun pullRecoveryRawBlob(): String? {
+        val hasRecoveryUri = !storage.getRecoverySafUri().isNullOrBlank()
+        return (if (hasRecoveryUri) recoveryBlobClient?.pullSyncBlob() else null)
+            ?: recoveryBlobClient?.pullSyncBlob()
+            ?: googleDriveManager.pullSyncBlob()
+    }
+
+    private suspend fun restoreOwnerBackupLocked(): Boolean {
+        val rawBlob = pullRecoveryRawBlob()
+        if (rawBlob.isNullOrBlank()) {
+            _syncWarning.value = "No backup data found or failed to read backup file."
+            return false
+        }
+        if (rawBlob == "REVOKED") {
+            _syncWarning.value = "Backup file has been revoked and cannot be restored."
+            return false
+        }
+        val innerCiphertext = unwrapSyncEnvelope(rawBlob).second
+        if (innerCiphertext.length > 2 * 1024 * 1024) {
+            _syncWarning.value = "Sync payload exceeds maximum allowed size."
+            return false
+        }
+        val recoveryKey = resolveRecoveryKeyBytes()
+        if (recoveryKey == null) {
+            _syncWarning.value = "Recovery key missing on this device."
+            return false
+        }
+        return try {
+            decryptAndApplyOwnerBackup(innerCiphertext, recoveryKey)
+        } finally {
+            recoveryKey.fill(0)
+        }
+    }
+
+    private fun decryptAndApplyOwnerBackup(
+        encryptedBase64: String,
+        decryptionKeyBytes: ByteArray
+    ): Boolean {
+        @OptIn(ExperimentalEncodingApi::class)
+        val decryptionKeyBase64 = Base64.Default.encode(decryptionKeyBytes)
+        val rawJson = rustBridge.decryptFromSync(encryptedBase64, decryptionKeyBase64)
+        if (rawJson.isEmpty()) {
+            _syncWarning.value = "Failed to decrypt backup file (key mismatch)."
+            return false
+        }
+        val payload = decodePayloadOrNull(rawJson) ?: return false
+        if (!validatePayloadItemCounts(payload)) return false
+        val localUserId = storage.getUserId()
+        if (!payload.ownerUserId.isNullOrBlank() && !localUserId.isNullOrBlank() &&
+            !payload.ownerUserId.equals(localUserId, ignoreCase = true)
+        ) {
+            _syncWarning.value = "Account ID does not match this backup file."
+            return false
+        }
+        if (!applyValidatedPayload(payload)) return false
+        clearStatusFlags()
+        recordSuccessfulSyncWallclock()
+        return true
+    }
+
+    private fun decodePayloadOrNull(rawJson: String): SyncPayload? {
+        return try {
             AppJson.decodeFromString<SyncPayload>(rawJson)
         } catch (_: Throwable) {
             _syncWarning.value = "Received malformed sync payload."
-            return null
+            null
         }
+    }
+
+    private fun decodeAndValidatePayloadHeader(rawJson: String, forceResync: Boolean): SyncPayload? {
+        val payload = decodePayloadOrNull(rawJson) ?: return null
         if (!forceResync && payload.payloadVersion > 0L && payload.payloadVersion < storage.getLastImportedVersion()) {
             throw StaleSyncPayloadException("Sync skipped: remote payload version is older than last imported version.")
         }
@@ -1008,7 +1245,8 @@ class SyncManager(
             clearStatusFlags()
             return true
         }
-        val outcome = executeUploadWithKey(encryptionKeyBytes = newKey)
+        val nowMs = Clock.System.now().toEpochMilliseconds()
+        val outcome = executePartnerUploadWithKey(encryptionKeyBytes = newKey, nowMs = nowMs)
         return if (outcome is UploadOutcome.Success) {
             clearStatusFlags()
             true
@@ -1016,79 +1254,4 @@ class SyncManager(
             false
         }
     }
-}
-
-private val SHA256_K = intArrayOf(
-    0x428a2f98, 0x71374491, 0xb5c0fbcf.toInt(), 0xe9b5dba5.toInt(),
-    0x3956c25b, 0x59f111f1, 0x923f82a4.toInt(), 0xab1c5ed5.toInt(),
-    0xd807aa98.toInt(), 0x12835b01, 0x243185be, 0x550c7dc3,
-    0x72be5d74, 0x80deb1fe.toInt(), 0x9bdc06a7.toInt(), 0xc19bf174.toInt(),
-    0xe49b69c1.toInt(), 0xefbe4786.toInt(), 0x0fc19dc6, 0x240ca1cc,
-    0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152.toInt(), 0xa831c66d.toInt(), 0xb00327c8.toInt(), 0xbf597fc7.toInt(),
-    0xc6e00bf3.toInt(), 0xd5a79147.toInt(), 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
-    0x650a7354, 0x766a0abb, 0x81c2c92e.toInt(), 0x92722c85.toInt(),
-    0xa2bfe8a1.toInt(), 0xa81a664b.toInt(), 0xc24b8b70.toInt(), 0xc76c51a3.toInt(),
-    0xd192e819.toInt(), 0xd6990624.toInt(), 0xf40e3585.toInt(), 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
-    0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814.toInt(), 0x8cc70208.toInt(),
-    0x90befffa.toInt(), 0xa4506ceb.toInt(), 0xbef9a3f7.toInt(), 0xc67178f2.toInt()
-)
-
-internal fun sha256Hex(input: ByteArray): String {
-    val bitLen = input.size.toLong() * 8L
-    val paddedLen = ((input.size + 9 + 63) / 64) * 64
-    val padded = ByteArray(paddedLen)
-    input.copyInto(padded)
-    padded[input.size] = 0x80.toByte()
-    for (i in 0 until 8) {
-        padded[paddedLen - 1 - i] = ((bitLen ushr (i * 8)) and 0xFFL).toByte()
-    }
-
-    val h = intArrayOf(
-        0x6a09e667, 0xbb67ae85.toInt(), 0x3c6ef372, 0xa54ff53a.toInt(),
-        0x510e527f, 0x9b05688c.toInt(), 0x1f83d9ab, 0x5be0cd19
-    )
-    val w = IntArray(64)
-    for (offset in 0 until paddedLen step 64) {
-        sha256CompressBlock(padded, offset, h, w)
-    }
-    return buildString(64) {
-        for (value in h) {
-            for (shift in 28 downTo 0 step 4) {
-                append(((value ushr shift) and 0xF).toString(16))
-            }
-        }
-    }
-}
-
-private fun sha256CompressBlock(padded: ByteArray, offset: Int, h: IntArray, w: IntArray) {
-    for (i in 0 until 16) {
-        val j = offset + i * 4
-        w[i] = ((padded[j].toInt() and 0xFF) shl 24) or
-            ((padded[j + 1].toInt() and 0xFF) shl 16) or
-            ((padded[j + 2].toInt() and 0xFF) shl 8) or
-            (padded[j + 3].toInt() and 0xFF)
-    }
-    for (i in 16 until 64) {
-        val s0 = w[i - 15].rotateRight(7) xor w[i - 15].rotateRight(18) xor (w[i - 15] ushr 3)
-        val s1 = w[i - 2].rotateRight(17) xor w[i - 2].rotateRight(19) xor (w[i - 2] ushr 10)
-        w[i] = w[i - 16] + s0 + w[i - 7] + s1
-    }
-    var a = h[0]; var b = h[1]; var c = h[2]; var d = h[3]
-    var e = h[4]; var f = h[5]; var g = h[6]; var hh = h[7]
-    for (i in 0 until 64) {
-        val s1 = e.rotateRight(6) xor e.rotateRight(11) xor e.rotateRight(25)
-        val ch = (e and f) xor (e.inv() and g)
-        val temp1 = hh + s1 + ch + SHA256_K[i] + w[i]
-        val s0 = a.rotateRight(2) xor a.rotateRight(13) xor a.rotateRight(22)
-        val maj = (a and b) xor (a and c) xor (b and c)
-        val temp2 = s0 + maj
-        hh = g; g = f; f = e; e = d + temp1
-        d = c; c = b; b = a; a = temp1 + temp2
-    }
-    h[0] += a; h[1] += b; h[2] += c; h[3] += d
-    h[4] += e; h[5] += f; h[6] += g; h[7] += hh
 }

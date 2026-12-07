@@ -34,6 +34,8 @@ interface SessionStore {
     fun saveSafFileUri(uri: String?) {}
     fun saveSyncProviderMode(mode: SyncProviderMode) {}
     fun saveSyncRole(role: SyncRole) {}
+    fun saveRecoverySecretKey(key: ByteArray) {}
+    fun saveRecoverySafUri(uri: String?) {}
 }
 
 class SessionManager(
@@ -70,6 +72,8 @@ class SessionManager(
             override fun saveSafFileUri(uri: String?) { storage.saveSafFileUri(uri) }
             override fun saveSyncProviderMode(mode: SyncProviderMode) { storage.saveSyncProviderMode(mode) }
             override fun saveSyncRole(role: SyncRole) { storage.saveSyncRole(role) }
+            override fun saveRecoverySecretKey(key: ByteArray) { storage.saveRecoverySecretKey(key) }
+            override fun saveRecoverySafUri(uri: String?) { storage.saveRecoverySafUri(uri) }
         }
     )
 
@@ -119,8 +123,24 @@ class SessionManager(
         salt: ByteArray,
         isRestore: Boolean = false,
         secretKey: ByteArray? = null,
-        safUri: String? = null
+        safUri: String? = null,
+        isPartner: Boolean = false,
+        targetSyncId: String? = null
     ) {
+        if (isPartner) {
+            val resolvedTargetId = targetSyncId?.takeIf { it.isNotBlank() }
+                ?: userId.takeIf { it.isNotBlank() }
+                ?: SAF_SYNC_TARGET_ID
+            completePartnerOnboarding(
+                targetId = resolvedTargetId,
+                pinHash = pinHash,
+                masterKey = masterKey,
+                secretKey = secretKey,
+                salt = salt,
+                safUri = safUri
+            )
+            return
+        }
         try {
             if (sessionStore.getMasterKey() == null) {
                 sessionStore.saveMasterKey(masterKey)
@@ -128,11 +148,11 @@ class SessionManager(
             sessionStore.saveUserId(userId)
             sessionStore.savePinHash(pinHash)
             sessionStore.saveDerivationSalt(salt)
-            secretKey?.let { sessionStore.saveSyncSecretKey(it) }
+            sessionStore.saveSyncRole(SyncRole.OWNER)
+            secretKey?.let { sessionStore.saveRecoverySecretKey(it) }
             safUri?.let {
-                sessionStore.saveSafFileUri(it)
+                sessionStore.saveRecoverySafUri(it)
                 sessionStore.saveSyncProviderMode(SyncProviderMode.SAF_FILE)
-                sessionStore.saveSyncRole(SyncRole.OWNER)
             }
             _state.value = SessionState.Unlocked(isPartner = false, justRestored = isRestore)
         } finally {
@@ -143,20 +163,25 @@ class SessionManager(
         }
     }
 
-    fun completePartnerOnboarding(targetId: String, pinHash: ByteArray, masterKey: ByteArray, secretKey: ByteArray? = null, salt: ByteArray = ByteArray(0)) {
+    fun completePartnerOnboarding(
+        targetId: String,
+        pinHash: ByteArray,
+        masterKey: ByteArray,
+        secretKey: ByteArray? = null,
+        salt: ByteArray = ByteArray(0),
+        safUri: String? = null
+    ) {
         try {
             if (sessionStore.getMasterKey() == null) {
                 sessionStore.saveMasterKey(masterKey)
             }
-            sessionStore.saveTargetSyncId(targetId)
+            sessionStore.saveUserId(null)
+            sessionStore.saveTargetSyncId(targetId.ifBlank { SAF_SYNC_TARGET_ID })
             sessionStore.savePinHash(pinHash)
             sessionStore.saveSyncRole(SyncRole.PARTNER)
-            if (targetId == SAF_SYNC_TARGET_ID) {
-                sessionStore.saveSyncProviderMode(SyncProviderMode.SAF_FILE)
-            }
-            secretKey?.let { 
-                sessionStore.saveSyncSecretKey(it)
-            }
+            sessionStore.saveSyncProviderMode(SyncProviderMode.SAF_FILE)
+            secretKey?.let { sessionStore.saveSyncSecretKey(it) }
+            safUri?.let { sessionStore.saveSafFileUri(it) }
             if (salt.isNotEmpty()) {
                 sessionStore.saveDerivationSalt(salt)
             }

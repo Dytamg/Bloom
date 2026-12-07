@@ -78,6 +78,10 @@ expect class SecureStorageManager {
     fun getTargetSyncId(): String?
     fun saveSyncSecretKey(key: ByteArray)
     fun getSyncSecretKey(): ByteArray?
+    fun saveRecoverySecretKey(key: ByteArray)
+    fun getRecoverySecretKey(): ByteArray?
+    fun saveRecoverySafUri(uri: String?)
+    fun getRecoverySafUri(): String?
     fun savePartnerEmail(email: String)
     fun getPartnerEmail(): String?
     fun setAuthFlowActive(active: Boolean)
