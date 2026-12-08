@@ -32,7 +32,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bloom.storage.SecureStorageManager
+import com.bloom.sync.SafStorageLocation
+import com.bloom.sync.classifySafStorageProvider
 import com.bloom.sync.rememberSafDocumentLauncher
+import com.bloom.ui.components.SafLocalBackupWarningNote
 import com.bloom.utils.AppStrings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -248,6 +251,13 @@ fun RecoveryKeyWarningScreen(
             selectedBackupUri = selectedBackupUri,
             onCreateOrChangeBackup = { safLauncher.createSyncFile("bloom_owner_backup.bloom") }
         )
+
+        if (classifySafStorageProvider(selectedBackupUri) == SafStorageLocation.LOCAL_DOWNLOADS_OR_STORAGE) {
+            Spacer(Modifier.height(10.dp))
+            SafLocalBackupWarningNote(
+                warningText = AppStrings.get("saf_recovery_local_warning")
+            )
+        }
 
         Spacer(Modifier.height(24.dp))
 

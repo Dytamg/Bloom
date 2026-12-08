@@ -3,6 +3,8 @@ package com.bloom.sync
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -65,6 +67,75 @@ private fun checkSafUriPermission(
     }.getOrDefault(false)
 }
 
+internal fun releasePersistableSafPermission(context: Context, uriString: String?) {
+    val cleanUri = uriString?.trim()
+    if (cleanUri.isNullOrEmpty()) return
+    runCatching {
+        context.contentResolver.releasePersistableUriPermission(
+            Uri.parse(cleanUri),
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        )
+    }
+}
+
+internal fun buildGoogleDriveInitialUri(existingSafUri: String?): Uri {
+    val trimmed = existingSafUri?.trim()
+    return if (classifySafStorageProvider(trimmed) == SafStorageLocation.GOOGLE_DRIVE && !trimmed.isNullOrEmpty()) {
+        Uri.parse(trimmed)
+    } else {
+        Uri.parse("content://com.google.android.apps.docs.storage/root/")
+    }
+}
+
+private fun attachDriveInitialUri(intent: Intent, existingSafUri: String?): Intent {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        intent.putExtra(
+            DocumentsContract.EXTRA_INITIAL_URI,
+            buildGoogleDriveInitialUri(existingSafUri)
+        )
+    }
+    return intent
+}
+
+private fun launchDriveOrWebFallback(
+    context: Context,
+    storage: SecureStorageManager?,
+    fallbackUrl: String
+) {
+    storage?.setAuthFlowActive(true)
+    val appIntent = context.packageManager
+        .getLaunchIntentForPackage("com.google.android.apps.docs")
+        ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+    if (appIntent != null && runCatching { context.startActivity(appIntent) }.isSuccess) {
+        return
+    }
+    val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(webIntent) }.onFailure {
+        storage?.setAuthFlowActive(false)
+    }
+}
+
+private fun launchSharePlainText(
+    context: Context,
+    storage: SecureStorageManager?,
+    text: String,
+    chooserTitle: String
+) {
+    storage?.setAuthFlowActive(true)
+    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    val chooser = Intent.createChooser(sendIntent, chooserTitle).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(chooser) }.onFailure {
+        storage?.setAuthFlowActive(false)
+    }
+}
+
 @Composable
 actual fun rememberSafDocumentLauncher(
     onFileCreated: (String) -> Unit,
@@ -78,8 +149,19 @@ actual fun rememberSafDocumentLauncher(
     val currentStorage by rememberUpdatedState(storage)
     val currentPersistToStorage by rememberUpdatedState(persistToStorage)
 
+    val createDocumentContract = remember {
+        object : ActivityResultContracts.CreateDocument("application/octet-stream") {
+            override fun createIntent(context: Context, input: String): Intent {
+                return attachDriveInitialUri(
+                    super.createIntent(context, input),
+                    currentStorage?.getSafFileUri()
+                )
+            }
+        }
+    }
+
     val createLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+        contract = createDocumentContract
     ) { uri ->
         handleSafPickerResult(
             uriString = uri?.toString(),
@@ -92,7 +174,9 @@ actual fun rememberSafDocumentLauncher(
                 }
             },
             onUriPersisted = { persistedUri ->
-                if (currentPersistToStorage) {
+                if (currentPersistToStorage &&
+                    classifySafStorageProvider(persistedUri) != SafStorageLocation.LOCAL_DOWNLOADS_OR_STORAGE
+                ) {
                     currentStorage?.saveSafFileUri(persistedUri)
                 }
                 currentOnFileCreated(persistedUri)
@@ -103,13 +187,14 @@ actual fun rememberSafDocumentLauncher(
     val openDocumentContract = remember {
         object : ActivityResultContracts.OpenDocument() {
             override fun createIntent(context: Context, input: Array<String>): Intent {
-                return super.createIntent(context, input).apply {
+                val intent = super.createIntent(context, input).apply {
                     addFlags(
                         Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
                             Intent.FLAG_GRANT_READ_URI_PERMISSION or
                             Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     )
                 }
+                return attachDriveInitialUri(intent, currentStorage?.getSafFileUri())
             }
         }
     }
@@ -151,13 +236,16 @@ actual fun rememberSafDocumentLauncher(
                 checkSafUriPermission(context, uriString, requireWrite)
             },
             openGoogleDriveApp = {
-                val intent = context.packageManager
-                    .getLaunchIntentForPackage("com.google.android.apps.docs")
-                    ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                    ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://drive.google.com")).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                runCatching { context.startActivity(intent) }
+                launchDriveOrWebFallback(context, currentStorage, "https://drive.google.com/drive/my-drive")
+            },
+            openGoogleDriveSharedWithMe = {
+                launchDriveOrWebFallback(context, currentStorage, "https://drive.google.com/drive/shared-with-me")
+            },
+            sharePlainText = { text, chooserTitle ->
+                launchSharePlainText(context, currentStorage, text, chooserTitle)
+            },
+            releasePermission = { uri ->
+                releasePersistableSafPermission(context, uri)
             }
         )
     }

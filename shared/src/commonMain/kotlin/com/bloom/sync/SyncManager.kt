@@ -32,6 +32,7 @@ interface SyncKeyValueStore : SyncUploadStateStore {
     fun getTargetSyncId(): String?
     fun saveTargetSyncId(id: String)
     fun getPartnerEmail(): String?
+    fun savePartnerEmail(email: String) {}
     fun getSyncSecretKey(): ByteArray?
     fun saveSyncSecretKey(key: ByteArray)
     fun getPrimarySyncFileId(): String?
@@ -71,6 +72,7 @@ internal class SecureStorageSyncKeyValueStore(
     override fun getTargetSyncId(): String? = storage.getTargetSyncId()
     override fun saveTargetSyncId(id: String) = storage.saveTargetSyncId(id)
     override fun getPartnerEmail(): String? = storage.getPartnerEmail()
+    override fun savePartnerEmail(email: String) = storage.savePartnerEmail(email)
     override fun getSyncSecretKey(): ByteArray? = storage.getSyncSecretKey()
     override fun saveSyncSecretKey(key: ByteArray) = storage.saveSyncSecretKey(key)
     override fun getPrimarySyncFileId(): String? = storage.getPrimarySyncFileId()
@@ -1268,5 +1270,44 @@ class SyncManager(
         } else {
             false
         }
+    }
+
+    suspend fun stopPartnerSharing(deleteRemoteFile: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        uploadMutex.withLock {
+            if (!isOwnerMode()) return@withLock false
+            stopPartnerSharingLocked(deleteRemoteFile)
+        }
+    }
+
+    private suspend fun stopPartnerSharingLocked(deleteRemoteFile: Boolean): Boolean {
+        val currentUri = storage.getSafFileUri()
+        hasPendingChanges.value = false
+        pendingSyncCoordinator.clearPendingAndCancel()
+        if (!currentUri.isNullOrBlank()) {
+            writeRevocationTombstoneBestEffort(deleteRemoteFile)
+        }
+        unlinkPartnerSyncLocalState()
+        return true
+    }
+
+    private suspend fun writeRevocationTombstoneBestEffort(deleteRemoteFile: Boolean) {
+        runCatching {
+            googleDriveManager.pushSyncBlob("REVOKED".encodeToByteArray(), SAF_SYNC_TARGET_ID, null, null)
+        }.onFailure { if (it is CancellationException) throw it }
+        if (deleteRemoteFile) {
+            runCatching {
+                googleDriveManager.deleteSyncBlob()
+            }.onFailure { if (it is CancellationException) throw it }
+        }
+    }
+
+    private fun unlinkPartnerSyncLocalState() {
+        clearRevokedOwnerMetadata()
+        val newKey = rotateSyncSecretKey()
+        newKey.fill(0)
+        storage.saveSafFileUri(null)
+        storage.savePartnerEmail("")
+        storage.saveLastSyncTimestamp(0L)
+        clearStatusFlags()
     }
 }

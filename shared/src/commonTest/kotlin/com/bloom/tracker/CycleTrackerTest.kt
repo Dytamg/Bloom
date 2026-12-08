@@ -121,11 +121,11 @@ class CycleTrackerTest {
 
             val db = createInMemoryDb()
             val tracker = CycleTracker(bridge, db.cycleQueries, this)
-            val utcToday = Clock.System.now().toLocalDateTime(TimeZone.UTC).date
+            val localToday = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
 
-            val c1Start = utcToday.minus(70, DateTimeUnit.DAY)
-            val c2Start = utcToday.minus(40, DateTimeUnit.DAY)
-            val c3Start = utcToday.minus(10, DateTimeUnit.DAY)
+            val c1Start = localToday.minus(70, DateTimeUnit.DAY)
+            val c2Start = localToday.minus(40, DateTimeUnit.DAY)
+            val c3Start = localToday.minus(10, DateTimeUnit.DAY)
 
             tracker.logNewPeriodRange(c1Start, c1Start.plus(4, DateTimeUnit.DAY), intensity = 3)
             tracker.logNewPeriodRange(c2Start, c2Start.plus(4, DateTimeUnit.DAY), intensity = 3)
@@ -155,7 +155,7 @@ class CycleTrackerTest {
             assertEquals(11, expectedCycleDayBeforeSymptom)
 
             // Symptom-only (intensity == 0) logs must NOT alter bleeding dates or shift predictions
-            val symptomDay = utcToday.minus(2, DateTimeUnit.DAY)
+            val symptomDay = localToday.minus(2, DateTimeUnit.DAY)
             tracker.logNewPeriod(symptomDay, intensity = 0, notes = "Mild bloating", painLevel = 2, symptoms = "cramps,nausea")
             awaitCondition { db.cycleQueries.selectAllEntries().executeAsList().size == 16 }
             delay(50)
@@ -177,16 +177,16 @@ class CycleTrackerTest {
             val db = createInMemoryDb()
             var readOnly = false
             val tracker = CycleTracker(bridge, db.cycleQueries, this, isReadOnlyMode = { readOnly })
-            val utcToday = Clock.System.now().toLocalDateTime(TimeZone.UTC).date
+            val localToday = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
 
-            val c1Start = utcToday.minus(42, DateTimeUnit.DAY)
-            val c2Start = utcToday.minus(12, DateTimeUnit.DAY)
+            val c1Start = localToday.minus(42, DateTimeUnit.DAY)
+            val c2Start = localToday.minus(12, DateTimeUnit.DAY)
             tracker.logNewPeriodRange(c1Start, c1Start.plus(3, DateTimeUnit.DAY), intensity = 2)
             tracker.logNewPeriodRange(c2Start, c2Start.plus(3, DateTimeUnit.DAY), intensity = 3)
             awaitCondition { tracker.loggedDates.value.size == 8 && tracker.predictedDates.value.isNotEmpty() }
 
             val initialPredicted = tracker.predictedDates.value
-            val extraDay = utcToday.minus(1, DateTimeUnit.DAY)
+            val extraDay = localToday.minus(1, DateTimeUnit.DAY)
 
             // Update entry to non-zero intensity/pain/symptoms -> shifts predictions (new cycle/bleeding date)
             tracker.logNewPeriod(extraDay, intensity = 4, painLevel = 6, symptoms = "headaches")
@@ -216,15 +216,15 @@ class CycleTrackerTest {
             readOnly = true
             val countBeforeReadOnly = db.cycleQueries.selectAllEntries().executeAsList().size
             val firstId = db.cycleQueries.selectAllEntries().executeAsList().first().id
-            tracker.logNewPeriod(utcToday, intensity = 5, notes = "Should be ignored")
-            tracker.logNewPeriodRange(utcToday.minus(1, DateTimeUnit.DAY), utcToday, intensity = 3)
-            tracker.logSexualRelation(utcToday, "protected")
+            tracker.logNewPeriod(localToday, intensity = 5, notes = "Should be ignored")
+            tracker.logNewPeriodRange(localToday.minus(1, DateTimeUnit.DAY), localToday, intensity = 3)
+            tracker.logSexualRelation(localToday, "protected")
             tracker.deleteEntry(firstId)
             tracker.deleteEntries(listOf(firstId))
             delay(100)
 
             assertEquals(countBeforeReadOnly, db.cycleQueries.selectAllEntries().executeAsList().size)
-            assertFalse(tracker.loggedDates.value.contains(utcToday))
+            assertFalse(tracker.loggedDates.value.contains(localToday))
         }
     }
 
@@ -310,24 +310,24 @@ class CycleTrackerTest {
             assertTrue(RustBridge.isLoaded)
             val db = createInMemoryDb()
             val tracker = CycleTracker(bridge, db.cycleQueries, this)
-            val utcToday = Clock.System.now().toLocalDateTime(TimeZone.UTC).date
+            val localToday = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
 
             // Day 120 from last period start (Aug -> Dec equivalent relative to today)
-            val c1Start = utcToday.minus(147, DateTimeUnit.DAY)
-            val c2Start = utcToday.minus(119, DateTimeUnit.DAY)
+            val c1Start = localToday.minus(147, DateTimeUnit.DAY)
+            val c2Start = localToday.minus(119, DateTimeUnit.DAY)
 
             assertEquals("Unlogged Gap", bridge.calculatePhase(c2Start.toString(), 28))
-            assertEquals("Luteal", bridge.calculatePhase(utcToday.minus(41, DateTimeUnit.DAY).toString(), 28))
-            assertEquals("Unlogged Gap", bridge.calculatePhase(utcToday.minus(42, DateTimeUnit.DAY).toString(), 28))
+            assertEquals("Luteal", bridge.calculatePhase(localToday.minus(41, DateTimeUnit.DAY).toString(), 28))
+            assertEquals("Unlogged Gap", bridge.calculatePhase(localToday.minus(42, DateTimeUnit.DAY).toString(), 28))
 
             logCyclesAndAwait(tracker, db, listOf(c1Start, c2Start), periodDays = 4)
 
             assertTrue(tracker.currentCycleDay.value >= 120)
             assertEquals(120, tracker.currentCycleDay.value)
             assertTrue(tracker.predictedDates.value.isNotEmpty())
-            assertTrue(tracker.predictedDates.value.all { it > utcToday })
+            assertTrue(tracker.predictedDates.value.all { it > localToday })
             assertTrue(tracker.fertileDates.value.isNotEmpty())
-            assertTrue(tracker.fertileDates.value.all { it >= utcToday })
+            assertTrue(tracker.fertileDates.value.all { it >= localToday })
         }
     }
 
@@ -369,16 +369,16 @@ class CycleTrackerTest {
         runBlocking {
             val bridge = RustBridge()
             assertTrue(RustBridge.isLoaded)
-            val utcToday = Clock.System.now().toLocalDateTime(TimeZone.UTC).date
+            val localToday = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
 
             // Short 22d cycles -> calibrated luteal 11d (ovulation at cycle day 11; Ovulation window days 8..=12, Luteal starts day 13)
-            assertEquals("Ovulation", bridge.calculatePhase(utcToday.minus(10, DateTimeUnit.DAY).toString(), 22))
-            assertEquals("Ovulation", bridge.calculatePhase(utcToday.minus(11, DateTimeUnit.DAY).toString(), 22))
-            assertEquals("Luteal", bridge.calculatePhase(utcToday.minus(12, DateTimeUnit.DAY).toString(), 22))
+            assertEquals("Ovulation", bridge.calculatePhase(localToday.minus(10, DateTimeUnit.DAY).toString(), 22))
+            assertEquals("Ovulation", bridge.calculatePhase(localToday.minus(11, DateTimeUnit.DAY).toString(), 22))
+            assertEquals("Luteal", bridge.calculatePhase(localToday.minus(12, DateTimeUnit.DAY).toString(), 22))
 
             val shortDb = createInMemoryDb()
             val shortTracker = CycleTracker(bridge, shortDb.cycleQueries, this)
-            val shortLast = utcToday.minus(4, DateTimeUnit.DAY)
+            val shortLast = localToday.minus(4, DateTimeUnit.DAY)
             val shortStarts = listOf(
                 shortLast.minus(66, DateTimeUnit.DAY),
                 shortLast.minus(44, DateTimeUnit.DAY),
@@ -393,7 +393,7 @@ class CycleTrackerTest {
             // Long 34d cycles -> calibrated luteal 14d (ovulation at cycle day 20)
             val longDb = createInMemoryDb()
             val longTracker = CycleTracker(bridge, longDb.cycleQueries, this)
-            val longLast = utcToday.minus(5, DateTimeUnit.DAY)
+            val longLast = localToday.minus(5, DateTimeUnit.DAY)
             val longStarts = listOf(
                 longLast.minus(102, DateTimeUnit.DAY),
                 longLast.minus(68, DateTimeUnit.DAY),
@@ -408,7 +408,7 @@ class CycleTrackerTest {
             // High-variance irregular cycles [21, 42, 24, 45, 22] -> variance_days=4, extra_spread=2 -> 10d/cycle (20 total)
             val irrDb = createInMemoryDb()
             val irrTracker = CycleTracker(bridge, irrDb.cycleQueries, this)
-            val irrStarts = mutableListOf(utcToday.minus(158, DateTimeUnit.DAY))
+            val irrStarts = mutableListOf(localToday.minus(158, DateTimeUnit.DAY))
             for (len in listOf(21, 42, 24, 45, 22)) {
                 irrStarts.add(irrStarts.last().plus(len, DateTimeUnit.DAY))
             }

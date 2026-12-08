@@ -250,6 +250,9 @@ fun App(
                 }
                 sessionManager.lock()
             } else if (event == Lifecycle.Event.ON_RESUME) {
+                if (storage.isAuthFlowActive()) {
+                    storage.setAuthFlowActive(false)
+                }
                 val currentState = sessionManager.state.value
                 if (currentState is SessionState.Unlocked && currentState.isPartner) {
                     storage.getPartnerPermissionsJson()?.let { savedPermsJson ->

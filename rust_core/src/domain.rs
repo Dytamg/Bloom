@@ -1,4 +1,4 @@
-use chrono::{Duration, NaiveDate, Utc};
+use chrono::{Duration, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use zeroize::Zeroizing;
@@ -410,7 +410,7 @@ pub fn calculate_next_cycle_at_date(history_json: &str, reference_date: NaiveDat
 }
 
 pub fn calculate_next_cycle_native_internal(history_json: &str) -> String {
-    calculate_next_cycle_at_date(history_json, Utc::now().date_naive())
+    calculate_next_cycle_at_date(history_json, Local::now().date_naive())
 }
 
 pub fn generate_filtered_payload_internal(

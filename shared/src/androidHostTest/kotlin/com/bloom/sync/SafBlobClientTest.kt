@@ -343,4 +343,50 @@ class SafBlobClientTest {
         assertFalse(grantPersistableSafPermission(requireWrite = false) { throw SecurityException("denied") })
         assertTrue(grantPersistableSafPermission(requireWrite = true) {})
     }
+
+    @Test
+    fun testClassifySafStorageProvider_googleDriveLocalOtherAndNone() {
+        assertEquals(
+            SafStorageLocation.GOOGLE_DRIVE,
+            classifySafStorageProvider("content://com.google.android.apps.docs.storage/document/acc%3D1%3Bdoc%3D42")
+        )
+        assertEquals(
+            SafStorageLocation.GOOGLE_DRIVE,
+            classifySafStorageProvider("  CONTENT://COM.GOOGLE.ANDROID.APPS.DOCS.STORAGE.LEGACY/document/123  ")
+        )
+
+        assertEquals(
+            SafStorageLocation.LOCAL_DOWNLOADS_OR_STORAGE,
+            classifySafStorageProvider("content://com.android.providers.downloads.documents/document/raw%3A%2Fstorage%2Fsync.bloom")
+        )
+        assertEquals(
+            SafStorageLocation.LOCAL_DOWNLOADS_OR_STORAGE,
+            classifySafStorageProvider("content://com.android.externalstorage.documents/document/primary%3ADownload%2Fsync.bloom")
+        )
+        assertEquals(
+            SafStorageLocation.LOCAL_DOWNLOADS_OR_STORAGE,
+            classifySafStorageProvider("content://com.android.providers.media.documents/document/document%3A55")
+        )
+        assertEquals(
+            SafStorageLocation.LOCAL_DOWNLOADS_OR_STORAGE,
+            classifySafStorageProvider("content://media/external/file/99")
+        )
+
+        assertEquals(
+            SafStorageLocation.OTHER_CLOUD_OR_PROVIDER,
+            classifySafStorageProvider("com.dropbox.android.provider".let { "content://$it/document/1" })
+        )
+        assertEquals(
+            SafStorageLocation.OTHER_CLOUD_OR_PROVIDER,
+            classifySafStorageProvider("content://com.microsoft.skydrive.content.StorageAccessProvider/document/42")
+        )
+
+        assertEquals(SafStorageLocation.NONE, classifySafStorageProvider(null))
+        assertEquals(SafStorageLocation.NONE, classifySafStorageProvider(""))
+        assertEquals(SafStorageLocation.NONE, classifySafStorageProvider("   "))
+        assertEquals(SafStorageLocation.NONE, classifySafStorageProvider("file:///storage/emulated/0/sync.bloom"))
+        assertEquals(SafStorageLocation.NONE, classifySafStorageProvider("https://drive.google.com/file/d/123"))
+        assertEquals(SafStorageLocation.NONE, classifySafStorageProvider("content:///noauth/path"))
+        assertEquals(SafStorageLocation.NONE, classifySafStorageProvider("content://"))
+    }
 }

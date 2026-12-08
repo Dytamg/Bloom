@@ -28,7 +28,10 @@ import androidx.compose.ui.unit.sp
 import com.bloom.ffi.RustBridge
 import com.bloom.storage.SecureStorageManager
 import com.bloom.sync.PartnerPermissions
+import com.bloom.sync.SafStorageLocation
+import com.bloom.sync.classifySafStorageProvider
 import com.bloom.sync.rememberSafDocumentLauncher
+import com.bloom.ui.components.SafLocalBackupWarningNote
 import com.bloom.utils.AppStrings
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -182,6 +185,12 @@ fun PartnerPermissionsScreen(
                     recoverySafUri = recoverySafUri,
                     onSelectBackup = { safLauncher.createSyncFile("bloom_owner_backup.bloom") }
                 )
+                if (classifySafStorageProvider(recoverySafUri) == SafStorageLocation.LOCAL_DOWNLOADS_OR_STORAGE) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    SafLocalBackupWarningNote(
+                        warningText = AppStrings.get("saf_recovery_local_warning")
+                    )
+                }
                 Spacer(modifier = Modifier.height(24.dp))
             }
 

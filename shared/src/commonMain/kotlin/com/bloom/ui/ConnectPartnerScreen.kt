@@ -26,8 +26,13 @@ import com.bloom.ffi.RustBridge
 import com.bloom.storage.SecureStorageManager
 import com.bloom.sync.SAF_SYNC_TARGET_ID
 import com.bloom.sync.SafDocumentActions
+import com.bloom.sync.SafStorageLocation
+import com.bloom.sync.classifySafStorageProvider
 import com.bloom.sync.rememberSafDocumentLauncher
 import com.bloom.ui.components.DriveMobileDataWalkthroughCard
+import com.bloom.ui.components.SafDownloadsBlockedCard
+import com.bloom.ui.components.SafPickerNavigationTipBanner
+import com.bloom.ui.components.SafWizardProgressHeader
 import com.bloom.utils.AppStrings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +68,8 @@ fun ConnectPartnerScreen(
     var pendingSafKeyBytes by remember { mutableStateOf<ByteArray?>(null) }
     var pendingTargetFileId by remember { mutableStateOf(SAF_SYNC_TARGET_ID) }
     var pendingSafOnboarding by remember { mutableStateOf<PendingPartnerConnect?>(null) }
+    var partnerConfirmedDriveCheck by remember { mutableStateOf(false) }
+    var partnerRejectedDownloads by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     DisposableEffect(Unit) {
@@ -82,13 +89,20 @@ fun ConnectPartnerScreen(
     val safActions = rememberSafDocumentLauncher(
         onFileCreated = {},
         onFileOpened = { uri ->
+            if (classifySafStorageProvider(uri) == SafStorageLocation.LOCAL_DOWNLOADS_OR_STORAGE) {
+                partnerRejectedDownloads = true
+                errorMessage = null
+                return@rememberSafDocumentLauncher
+            }
             val hasReadPermission = safActionsHolder[0]?.hasValidPermission(uri, false) == true
             if (!hasReadPermission) {
+                partnerRejectedDownloads = false
                 errorMessage = AppStrings.get("saf_partner_permission_failed")
                 return@rememberSafDocumentLauncher
             }
             val keyForOnboarding = pendingSafKeyBytes
             pendingSafKeyBytes = null
+            partnerRejectedDownloads = false
             errorMessage = null
             pendingSafOnboarding = PendingPartnerConnect(
                 targetFileId = pendingTargetFileId,
@@ -146,17 +160,17 @@ fun ConnectPartnerScreen(
         },
         containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
+        val partnerStage = when {
+            pendingSafKeyBytes == null -> 1
+            !partnerConfirmedDriveCheck -> 2
+            else -> 3
+        }
         AnimatedContent(
-            targetState = pendingSafKeyBytes != null,
-            transitionSpec = {
-                bloomStepTransition(
-                    initialOrder = if (initialState) 1 else 0,
-                    targetOrder = if (targetState) 1 else 0
-                )
-            },
+            targetState = partnerStage,
+            transitionSpec = { bloomStepTransition(initialState, targetState) },
             label = "ConnectPartnerStepTransition",
             modifier = Modifier.fillMaxSize().padding(padding)
-        ) { isFileStep ->
+        ) { stage ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -165,26 +179,37 @@ fun ConnectPartnerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(
-                    if (isFileStep) Icons.Default.FolderOpen else Icons.Default.GroupAdd,
+                    if (stage > 1) Icons.Default.FolderOpen else Icons.Default.GroupAdd,
                     contentDescription = null,
                     tint = primaryColor,
                     modifier = Modifier.size(64.dp)
                 )
 
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(20.dp))
 
-                if (isFileStep) {
-                    SafPartnerFileStepCard(
-                        errorMessage = errorMessage,
-                        onSelectSharedFile = { safActions.openSyncFile() },
-                        onOpenGoogleDrive = { safActions.openGoogleDriveApp() },
+                when (stage) {
+                    2 -> SafPartnerDriveCheckStep(
+                        onOpenGoogleDriveShared = { safActions.openGoogleDriveSharedWithMe() },
+                        onDoneNext = { partnerConfirmedDriveCheck = true },
                         onUseDifferentCode = {
                             pendingSafKeyBytes?.fill(0)
                             pendingSafKeyBytes = null
+                            partnerConfirmedDriveCheck = false
+                            partnerRejectedDownloads = false
                             errorMessage = null
                         }
                     )
-                } else {
+                    3 -> SafPartnerFileStepCard(
+                        errorMessage = errorMessage,
+                        partnerRejectedDownloads = partnerRejectedDownloads,
+                        onSelectSharedFile = { safActions.openSyncFile() },
+                        onBackToDriveCheck = {
+                            partnerConfirmedDriveCheck = false
+                            partnerRejectedDownloads = false
+                            errorMessage = null
+                        }
+                    )
+                    else -> {
                     Text(
                         AppStrings.get("enter_details"),
                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
@@ -301,6 +326,8 @@ fun ConnectPartnerScreen(
                                             pendingSafKeyBytes?.fill(0)
                                             pendingSafKeyBytes = keyBytes
                                             pendingTargetFileId = fileId.ifBlank { SAF_SYNC_TARGET_ID }
+                                            partnerConfirmedDriveCheck = false
+                                            partnerRejectedDownloads = false
                                             errorMessage = null
                                         } else {
                                             recordFailedSyncAttempt(AppStrings.get("expired_code"))
@@ -345,6 +372,7 @@ fun ConnectPartnerScreen(
                             )
                         }
                     }
+                    }
                 }
             }
         }
@@ -352,91 +380,173 @@ fun ConnectPartnerScreen(
 }
 
 @Composable
-private fun SafPartnerFileStepCard(
-    errorMessage: String?,
-    onSelectSharedFile: () -> Unit,
-    onOpenGoogleDrive: () -> Unit,
+private fun SafPartnerDriveCheckStep(
+    onOpenGoogleDriveShared: () -> Unit,
+    onDoneNext: () -> Unit,
     onUseDifferentCode: () -> Unit
 ) {
     val appColors = LocalAppColors.current
-    Card(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = appColors.surface),
-        border = BorderStroke(1.dp, appColors.primary.copy(alpha = 0.25f))
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Column(
-            modifier = Modifier.padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+        SafWizardProgressHeader(
+            currentStep = 2,
+            totalSteps = 3,
+            stepTitle = AppStrings.get("saf_partner_step2_title"),
+            stepLabelFormat = AppStrings.get("saf_wizard_step_format")
+        )
+        Spacer(Modifier.height(14.dp))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = appColors.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Text(
-                text = AppStrings.get("saf_select_shared_file"),
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                text = AppStrings.get("saf_partner_step2_body"),
+                style = MaterialTheme.typography.bodySmall,
                 color = appColors.textPrimary,
-                textAlign = TextAlign.Center
+                modifier = Modifier.padding(16.dp)
             )
-            Spacer(Modifier.height(10.dp))
+        }
+        Spacer(Modifier.height(14.dp))
+        DriveMobileDataWalkthroughCard(
+            onOpenGoogleDrive = onOpenGoogleDriveShared,
+            isPartner = true,
+            initiallyExpanded = true
+        )
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = onDoneNext,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = appColors.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
+            )
+        ) {
             Text(
-                text = AppStrings.get("saf_partner_step_body"),
-                style = MaterialTheme.typography.bodyMedium,
-                color = appColors.textSecondary,
+                text = AppStrings.get("saf_step2_done_next_btn"),
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
-            if (!errorMessage.isNullOrBlank()) {
-                Spacer(Modifier.height(12.dp))
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier.fillMaxWidth()
+        }
+        Spacer(Modifier.height(8.dp))
+        TextButton(
+            onClick = onUseDifferentCode,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        ) {
+            Text(
+                AppStrings.get("saf_use_different_code"),
+                color = appColors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun SafPartnerFileStepCard(
+    errorMessage: String?,
+    partnerRejectedDownloads: Boolean,
+    onSelectSharedFile: () -> Unit,
+    onBackToDriveCheck: () -> Unit
+) {
+    val appColors = LocalAppColors.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        SafWizardProgressHeader(
+            currentStep = 3,
+            totalSteps = 3,
+            stepTitle = AppStrings.get("saf_select_shared_file"),
+            stepLabelFormat = AppStrings.get("saf_wizard_step_format")
+        )
+        Spacer(Modifier.height(14.dp))
+        SafPickerNavigationTipBanner(tipText = AppStrings.get("saf_partner_picker_menu_tip"))
+        Spacer(Modifier.height(14.dp))
+        if (partnerRejectedDownloads) {
+            SafDownloadsBlockedCard(
+                title = AppStrings.get("saf_wrong_folder_downloads_title"),
+                body = AppStrings.get("saf_partner_wrong_folder_body"),
+                buttonText = AppStrings.get("saf_repick_in_drive_btn"),
+                onRepickInDrive = onSelectSharedFile
+            )
+            Spacer(Modifier.height(14.dp))
+        }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = appColors.surface),
+            border = BorderStroke(1.dp, appColors.primary.copy(alpha = 0.25f))
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = AppStrings.get("saf_partner_step_body"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = appColors.textSecondary,
+                    textAlign = TextAlign.Center
+                )
+                if (!errorMessage.isNullOrBlank()) {
+                    Spacer(Modifier.height(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = errorMessage,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+                Button(
+                    onClick = onSelectSharedFile,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = appColors.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = errorMessage,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodySmall,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(12.dp)
+                        AppStrings.get("saf_select_shared_file"),
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
                     )
                 }
-            }
-            Spacer(Modifier.height(20.dp))
-            Button(
-                onClick = onSelectSharedFile,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = appColors.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                )
-            ) {
-                Icon(Icons.Default.FolderOpen, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    AppStrings.get("saf_select_shared_file"),
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center
-                )
-            }
-            Spacer(Modifier.height(14.dp))
-            DriveMobileDataWalkthroughCard(
-                onOpenGoogleDrive = onOpenGoogleDrive,
-                isPartner = true,
-                initiallyExpanded = true
-            )
-            Spacer(Modifier.height(8.dp))
-            TextButton(
-                onClick = onUseDifferentCode,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            ) {
-                Text(
-                    AppStrings.get("saf_use_different_code"),
-                    color = appColors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center
-                )
+                Spacer(Modifier.height(8.dp))
+                TextButton(
+                    onClick = onBackToDriveCheck,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        AppStrings.get("saf_back_step_btn"),
+                        color = appColors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
         }
     }

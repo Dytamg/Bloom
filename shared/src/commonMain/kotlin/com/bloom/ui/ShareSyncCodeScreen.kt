@@ -11,10 +11,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,11 +31,19 @@ import com.bloom.ffi.RustBridge
 import com.bloom.storage.SecureStorageManager
 import com.bloom.sync.SAF_SYNC_TARGET_ID
 import com.bloom.sync.SafDocumentActions
+import com.bloom.sync.SafStorageLocation
 import com.bloom.sync.SyncManager
 import com.bloom.sync.SyncProviderMode
 import com.bloom.sync.SyncRole
+import com.bloom.sync.classifySafStorageProvider
 import com.bloom.sync.rememberSafDocumentLauncher
 import com.bloom.ui.components.DriveMobileDataWalkthroughCard
+import com.bloom.ui.components.SafDownloadsBlockedCard
+import com.bloom.ui.components.SafPickerNavigationTipBanner
+import com.bloom.ui.components.SafSharingStoppedCard
+import com.bloom.ui.components.SafStopSharingDialog
+import com.bloom.ui.components.SafWizardNavRow
+import com.bloom.ui.components.SafWizardProgressHeader
 import com.bloom.utils.AppStrings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -65,38 +75,52 @@ fun ShareSyncCodeScreen(
     var safFileUri by remember { mutableStateOf(storage.getSafFileUri()) }
     var safPermissionTick by remember { mutableStateOf(0) }
     var pendingSafUpload by remember { mutableStateOf(false) }
+    var rejectedLocalDownload by remember { mutableStateOf(false) }
 
     var syncCode by remember { mutableStateOf<String?>(null) }
     var codeRemainingSeconds by remember { mutableStateOf(0) }
     var isGenerating by remember { mutableStateOf(false) }
     var isRevoking by remember { mutableStateOf(false) }
     var showRevokeConfirmDialog by remember { mutableStateOf(false) }
+    var deleteDriveFileOnStop by remember { mutableStateOf(false) }
+    var showStoppedSharingCard by remember { mutableStateOf(false) }
+    var stoppedFileWasDeleted by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isPaired by remember {
         mutableStateOf(
             !storage.getSafFileUri().isNullOrBlank() && storage.getLastSyncTimestamp() > 0L
         )
     }
+    var partnerEmailInput by remember { mutableStateOf("") }
+    var showEmailCopiedNotice by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val safActionsHolder = remember { arrayOfNulls<SafDocumentActions>(1) }
     val onSafFileLinked: (String) -> Unit = { uri ->
-        val hasWritePermission = safActionsHolder[0]?.hasValidPermission(uri, true) == true
-        if (!hasWritePermission) {
+        if (classifySafStorageProvider(uri) == SafStorageLocation.LOCAL_DOWNLOADS_OR_STORAGE) {
+            rejectedLocalDownload = true
             syncCode = null
-            errorMessage = AppStrings.get("saf_owner_write_required")
-        } else {
-            storage.saveSafFileUri(uri)
-            storage.saveSyncProviderMode(SyncProviderMode.SAF_FILE)
-            storage.saveSyncRole(SyncRole.OWNER)
-            storage.saveLastUploadedContentHash(null)
-            storage.saveLastSyncTimestamp(0L)
-            safFileUri = uri
-            safPermissionTick++
-            syncCode = null
-            isPaired = false
             errorMessage = null
-            onProviderModeChanged(SyncProviderMode.SAF_FILE)
+        } else {
+            val hasWritePermission = safActionsHolder[0]?.hasValidPermission(uri, true) == true
+            if (!hasWritePermission) {
+                syncCode = null
+                errorMessage = AppStrings.get("saf_owner_write_required")
+            } else {
+                rejectedLocalDownload = false
+                showStoppedSharingCard = false
+                storage.saveSafFileUri(uri)
+                storage.saveSyncProviderMode(SyncProviderMode.SAF_FILE)
+                storage.saveSyncRole(SyncRole.OWNER)
+                storage.saveLastUploadedContentHash(null)
+                storage.saveLastSyncTimestamp(0L)
+                safFileUri = uri
+                safPermissionTick++
+                syncCode = null
+                isPaired = false
+                errorMessage = null
+                onProviderModeChanged(SyncProviderMode.SAF_FILE)
+            }
         }
     }
 
@@ -109,6 +133,16 @@ fun ShareSyncCodeScreen(
 
     val hasValidSafFile = remember(safFileUri, safPermissionTick) {
         !safFileUri.isNullOrBlank() && safActions.hasValidPermission(safFileUri, true)
+    }
+    val storageLocation = classifySafStorageProvider(safFileUri)
+    val isSafInCloud = storageLocation != SafStorageLocation.LOCAL_DOWNLOADS_OR_STORAGE &&
+        storageLocation != SafStorageLocation.NONE
+    var wizardStep by remember {
+        mutableStateOf(
+            if (isPaired && hasValidSafFile && isSafInCloud) 4
+            else if (hasValidSafFile && isSafInCloud) 2
+            else 1
+        )
     }
 
     DisposableEffect(Unit) {
@@ -203,60 +237,50 @@ fun ShareSyncCodeScreen(
     }
 
     if (showRevokeConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { if (!isRevoking) showRevokeConfirmDialog = false },
-            containerColor = appColors.surface,
-            title = { Text(AppStrings.get("revoke_dialog_title")) },
-            text = { Text(AppStrings.get("revoke_dialog_saf_body")) },
-            confirmButton = {
-                TextButton(
-                    enabled = !isRevoking,
-                    onClick = {
-                        showRevokeConfirmDialog = false
-                        isRevoking = true
-                        scope.launch {
-                            try {
-                                val success = withContext(Dispatchers.Default) {
-                                    syncManager?.revokeAndRegenerate() == true
-                                }
-                                if (success) {
-                                    secretKey?.fill(0)
-                                    secretKey = withContext(Dispatchers.Default) {
-                                        storage.getSyncSecretKey()
-                                    }
-                                    syncCode = null
-                                    errorMessage = null
-                                    isPaired = false
-                                    storage.savePartnerEmail("")
-                                    storage.saveLastSyncTimestamp(0L)
-                                } else {
-                                    errorMessage = AppStrings.get("revoke_failed")
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
+        SafStopSharingDialog(
+            isBusy = isRevoking,
+            deleteFileChecked = deleteDriveFileOnStop,
+            onDeleteFileCheckedChange = { deleteDriveFileOnStop = it },
+            onConfirm = {
+                val deleteRequested = deleteDriveFileOnStop
+                showRevokeConfirmDialog = false
+                isRevoking = true
+                scope.launch {
+                    try {
+                        handleStopPartnerSharing(
+                            syncManager = syncManager,
+                            storage = storage,
+                            safActions = safActions,
+                            previousSafUri = safFileUri,
+                            deleteRemoteFile = deleteRequested,
+                            currentSecretKey = secretKey,
+                            onSuccess = { reloadedKey ->
+                                secretKey = reloadedKey
+                                safFileUri = null
+                                syncCode = null
+                                isPaired = false
+                                partnerEmailInput = ""
+                                errorMessage = null
+                                rejectedLocalDownload = false
+                                wizardStep = 1
+                                stoppedFileWasDeleted = deleteRequested
+                                showStoppedSharingCard = true
+                                deleteDriveFileOnStop = false
+                            },
+                            onFailure = {
                                 errorMessage = AppStrings.get("revoke_failed")
-                            } finally {
-                                isRevoking = false
                             }
-                        }
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        errorMessage = AppStrings.get("revoke_failed")
+                    } finally {
+                        isRevoking = false
                     }
-                ) {
-                    Text(
-                        AppStrings.get("revoke_access_btn"),
-                        color = MaterialTheme.colorScheme.error,
-                        fontWeight = FontWeight.Bold
-                    )
                 }
             },
-            dismissButton = {
-                TextButton(
-                    enabled = !isRevoking,
-                    onClick = { showRevokeConfirmDialog = false }
-                ) {
-                    Text(AppStrings.get("cancel"), color = appColors.textSecondary)
-                }
-            }
+            onDismiss = { showRevokeConfirmDialog = false }
         )
     }
 
@@ -344,7 +368,7 @@ fun ShareSyncCodeScreen(
                                     performSafUploadAndGenerate()
                                 } else {
                                     errorMessage = null
-                                    safActions.createSyncFile("Bloom-sync.bloom")
+                                    safActions.createSyncFile("bloom_partner_sync.bloom")
                                 }
                             },
                             modifier = Modifier.heightIn(min = 48.dp),
@@ -370,142 +394,107 @@ fun ShareSyncCodeScreen(
                 }
             }
 
-            val shareStage = when {
-                syncCode != null -> 2
-                isGenerating -> 1
-                else -> 0
+            AnimatedVisibility(visible = showStoppedSharingCard) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SafSharingStoppedCard(
+                        fileWasDeleted = stoppedFileWasDeleted,
+                        onOpenGoogleDrive = { safActions.openGoogleDriveApp() },
+                        onDismiss = { showStoppedSharingCard = false }
+                    )
+                    Spacer(Modifier.height(16.dp))
+                }
             }
 
-            AnimatedContent(
-                targetState = shareStage,
-                transitionSpec = { bloomStepTransition(initialState, targetState) },
-                label = "ShareSyncCodeStageTransition",
-                modifier = Modifier.fillMaxWidth()
-            ) { stage ->
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    when (stage) {
-                        2 -> {
-                            val hours = codeRemainingSeconds / 3600
-                            val mins = ((codeRemainingSeconds % 3600) / 60).toString().padStart(2, '0')
-                            val secs = (codeRemainingSeconds % 60).toString().padStart(2, '0')
-                            val formattedRemaining = "${hours.toString().padStart(2, '0')}:$mins:$secs"
-
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = appColors.surface),
-                                border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.2f)),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(24.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(AppStrings.get("sync_code_label"), style = MaterialTheme.typography.labelMedium, color = appColors.textSecondary)
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(syncCode ?: "", style = MaterialTheme.typography.bodySmall, color = appColors.textPrimary, textAlign = TextAlign.Center, maxLines = 4)
-                                    Spacer(Modifier.height(12.dp))
-                                    Text(
-                                        text = if (codeRemainingSeconds > 0) {
-                                            AppStrings.get("pairing_code_expires_in").replace("{0}", formattedRemaining)
-                                        } else {
-                                            AppStrings.get("pairing_code_expired_limit")
-                                        },
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (codeRemainingSeconds > 0) appColors.textPrimary else MaterialTheme.colorScheme.error,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
-                            }
-
-                            Spacer(Modifier.height(16.dp))
-                            Text(
-                                text = AppStrings.get("saf_share_instruction"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = appColors.textSecondary,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(horizontal = 8.dp)
+            when {
+                syncCode != null -> {
+                    SafActiveCodeSection(
+                        syncCode = syncCode.orEmpty(),
+                        codeRemainingSeconds = codeRemainingSeconds,
+                        showCopiedToast = showCopiedToast,
+                        onShareCode = { code ->
+                            safActions.sharePlainText(
+                                AppStrings.get("saf_share_code_message_template").replace("%s", code),
+                                AppStrings.get("saf_share_code_sheet_btn")
                             )
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = AppStrings.get("saf_autosync_timing_note"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = appColors.textSecondary,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(horizontal = 8.dp)
-                            )
-                            Spacer(Modifier.height(16.dp))
-
-                            Button(
-                                enabled = codeRemainingSeconds > 0,
-                                onClick = {
-                                    syncCode?.let { storage.copyToClipboardSecurely(it) }
-                                    showCopiedToast = true
-                                    (syncManager?.scope ?: CoroutineScope(Dispatchers.Default)).launch {
-                                        delay(60_000)
-                                        storage.copyToClipboardSecurely("")
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = primaryColor,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                )
-                            ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    if (showCopiedToast) AppStrings.get("copied_toast") else AppStrings.get("copy_code"),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center
-                                )
+                        },
+                        onCopyCode = { code ->
+                            storage.copyToClipboardSecurely(code)
+                            showCopiedToast = true
+                            (syncManager?.scope ?: CoroutineScope(Dispatchers.Default)).launch {
+                                delay(60_000)
+                                storage.copyToClipboardSecurely("")
                             }
-
-                            Spacer(Modifier.height(16.dp))
-                            DriveMobileDataWalkthroughCard(
+                        },
+                        onOpenGoogleDrive = { safActions.openGoogleDriveApp() }
+                    )
+                }
+                isGenerating && errorMessage == null -> {
+                    CircularProgressIndicator(color = primaryColor, modifier = Modifier.padding(32.dp))
+                    Text(
+                        text = AppStrings.get("saf_encrypting_writing"),
+                        color = appColors.textSecondary,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                errorMessage == null -> {
+                    AnimatedContent(
+                        targetState = wizardStep,
+                        transitionSpec = { bloomStepTransition(initialState, targetState) },
+                        label = "ShareSyncCodeWizardTransition",
+                        modifier = Modifier.fillMaxWidth()
+                    ) { step ->
+                        when (step) {
+                            1 -> SafOwnerStep1PickFile(
+                                hasValidSafFile = hasValidSafFile,
+                                isSafInCloud = isSafInCloud,
+                                rejectedLocalDownload = rejectedLocalDownload,
+                                onCreateFile = { safActions.createSyncFile("bloom_partner_sync.bloom") },
+                                onSelectExistingFile = { safActions.openSyncFile() },
+                                onNext = { wizardStep = 2 }
+                            )
+                            2 -> SafOwnerStep2MobileData(
                                 onOpenGoogleDrive = { safActions.openGoogleDriveApp() },
-                                initiallyExpanded = false
+                                onBack = { wizardStep = 1 },
+                                onNext = { wizardStep = 3 }
                             )
-                        }
-                        1 -> {
-                            if (errorMessage == null) {
-                                CircularProgressIndicator(color = primaryColor, modifier = Modifier.padding(32.dp))
-                                Text(
-                                    text = AppStrings.get("saf_encrypting_writing"),
-                                    color = appColors.textSecondary,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                        }
-                        else -> {
-                            if (errorMessage == null) {
-                                SafOwnerSetupSection(
-                                    hasValidSafFile = hasValidSafFile,
-                                    onCreateFile = { safActions.createSyncFile("Bloom-sync.bloom") },
-                                    onSelectExistingFile = { safActions.openSyncFile() },
-                                    onOpenGoogleDrive = { safActions.openGoogleDriveApp() },
-                                    onGenerateCode = { performSafUploadAndGenerate() }
-                                )
-                            }
+                            3 -> SafOwnerStep3ShareViewer(
+                                partnerEmailInput = partnerEmailInput,
+                                showEmailCopiedNotice = showEmailCopiedNotice,
+                                onPartnerEmailChanged = {
+                                    partnerEmailInput = it
+                                    showEmailCopiedNotice = false
+                                },
+                                onCopyEmailAndOpenDrive = {
+                                    val trimmedEmail = partnerEmailInput.trim()
+                                    if (trimmedEmail.isNotEmpty()) {
+                                        storage.copyToClipboardSecurely(trimmedEmail)
+                                        showEmailCopiedNotice = true
+                                    }
+                                    safActions.openGoogleDriveApp()
+                                },
+                                onBack = { wizardStep = 2 },
+                                onNext = { wizardStep = 4 }
+                            )
+                            else -> SafOwnerStep4GenerateCode(
+                                onGenerateCode = { performSafUploadAndGenerate() },
+                                onReviewSetupSteps = { wizardStep = 1 },
+                                onBack = { wizardStep = 3 }
+                            )
                         }
                     }
                 }
             }
 
-            if (isPaired || syncCode != null) {
+            if (isPaired || syncCode != null || hasValidSafFile) {
                 Spacer(Modifier.height(16.dp))
                 if (isRevoking) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
                 } else {
                     Button(
-                        onClick = { showRevokeConfirmDialog = true },
+                        onClick = {
+                            deleteDriveFileOnStop = false
+                            showRevokeConfirmDialog = true
+                        },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                         shape = RoundedCornerShape(16.dp),
@@ -515,7 +504,7 @@ fun ShareSyncCodeScreen(
                         )
                     ) {
                         Text(
-                            AppStrings.get("revoke_access_new_code_btn"),
+                            AppStrings.get("stop_sharing_btn"),
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -528,88 +517,114 @@ fun ShareSyncCodeScreen(
     }
 }
 
+private suspend fun handleStopPartnerSharing(
+    syncManager: SyncManager?,
+    storage: SecureStorageManager,
+    safActions: SafDocumentActions,
+    previousSafUri: String?,
+    deleteRemoteFile: Boolean,
+    currentSecretKey: ByteArray?,
+    onSuccess: (ByteArray?) -> Unit,
+    onFailure: () -> Unit
+) {
+    val success = withContext(Dispatchers.Default) {
+        syncManager?.stopPartnerSharing(deleteRemoteFile = deleteRemoteFile) == true
+    }
+    if (!success) {
+        onFailure()
+        return
+    }
+    if (!previousSafUri.isNullOrBlank() && previousSafUri != storage.getRecoverySafUri()) {
+        safActions.releasePermission(previousSafUri)
+    }
+    currentSecretKey?.fill(0)
+    val reloadedKey = withContext(Dispatchers.Default) {
+        storage.getSyncSecretKey()
+    }
+    onSuccess(reloadedKey)
+}
+
 @Composable
-private fun SafOwnerSetupSection(
-    hasValidSafFile: Boolean,
-    onCreateFile: () -> Unit,
-    onSelectExistingFile: () -> Unit,
-    onOpenGoogleDrive: () -> Unit,
-    onGenerateCode: () -> Unit
+private fun SafActiveCodeSection(
+    syncCode: String,
+    codeRemainingSeconds: Int,
+    showCopiedToast: Boolean,
+    onShareCode: (String) -> Unit,
+    onCopyCode: (String) -> Unit,
+    onOpenGoogleDrive: () -> Unit
 ) {
     val appColors = LocalAppColors.current
-    Card(
+    val hours = codeRemainingSeconds / 3600
+    val mins = ((codeRemainingSeconds % 3600) / 60).toString().padStart(2, '0')
+    val secs = (codeRemainingSeconds % 60).toString().padStart(2, '0')
+    val formattedRemaining = "${hours.toString().padStart(2, '0')}:$mins:$secs"
+
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = appColors.surface),
-        border = BorderStroke(1.dp, appColors.secondary.copy(alpha = 0.45f))
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = if (hasValidSafFile) Icons.Default.CheckCircle else Icons.Default.NoteAdd,
-                    contentDescription = null,
-                    tint = if (hasValidSafFile) appColors.secondary else appColors.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(8.dp))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = appColors.surface),
+            border = BorderStroke(1.dp, appColors.primary.copy(alpha = 0.2f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(AppStrings.get("sync_code_label"), style = MaterialTheme.typography.labelMedium, color = appColors.textSecondary)
+                Spacer(Modifier.height(8.dp))
+                Text(syncCode, style = MaterialTheme.typography.bodySmall, color = appColors.textPrimary, textAlign = TextAlign.Center, maxLines = 4)
+                Spacer(Modifier.height(12.dp))
                 Text(
-                    text = if (hasValidSafFile) AppStrings.get("saf_file_ready_title") else AppStrings.get("saf_step1_title"),
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = appColors.textPrimary
+                    text = if (codeRemainingSeconds > 0) {
+                        AppStrings.get("pairing_code_expires_in").replace("{0}", formattedRemaining)
+                    } else {
+                        AppStrings.get("pairing_code_expired_limit")
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (codeRemainingSeconds > 0) appColors.textPrimary else MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center
                 )
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = AppStrings.get("saf_share_instruction"),
-                style = MaterialTheme.typography.bodySmall,
-                color = appColors.textSecondary
-            )
-            Spacer(Modifier.height(14.dp))
-            if (hasValidSafFile) {
-                OutlinedButton(
-                    onClick = onCreateFile,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                ) {
-                    Text(
-                        AppStrings.get("saf_change_file_btn"),
-                        color = appColors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            } else {
+                Spacer(Modifier.height(18.dp))
                 Button(
-                    onClick = onCreateFile,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                    enabled = codeRemainingSeconds > 0,
+                    onClick = { onShareCode(syncCode) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = appColors.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     )
                 ) {
-                    Icon(Icons.Default.NoteAdd, contentDescription = null)
+                    Icon(Icons.Default.Share, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        AppStrings.get("saf_create_file_btn"),
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        AppStrings.get("saf_share_code_sheet_btn"),
+                        style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center
                     )
                 }
-                Spacer(Modifier.height(8.dp))
-                TextButton(
-                    onClick = onSelectExistingFile,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    enabled = codeRemainingSeconds > 0,
+                    onClick = { onCopyCode(syncCode) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, tint = appColors.textPrimary)
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        AppStrings.get("saf_select_existing_btn"),
-                        color = appColors.textSecondary,
+                        if (showCopiedToast) AppStrings.get("copied_toast") else AppStrings.get("copy_code"),
+                        color = appColors.textPrimary,
+                        style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center
@@ -617,26 +632,328 @@ private fun SafOwnerSetupSection(
                 }
             }
         }
+
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = AppStrings.get("saf_share_instruction"),
+            style = MaterialTheme.typography.bodySmall,
+            color = appColors.textSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 8.dp)
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = AppStrings.get("saf_autosync_timing_note"),
+            style = MaterialTheme.typography.bodySmall,
+            color = appColors.textSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 8.dp)
+        )
+        Spacer(Modifier.height(16.dp))
+        DriveMobileDataWalkthroughCard(
+            onOpenGoogleDrive = onOpenGoogleDrive,
+            initiallyExpanded = false
+        )
     }
+}
 
-    Spacer(Modifier.height(14.dp))
+@Composable
+private fun SafOwnerStep1PickFile(
+    hasValidSafFile: Boolean,
+    isSafInCloud: Boolean,
+    rejectedLocalDownload: Boolean,
+    onCreateFile: () -> Unit,
+    onSelectExistingFile: () -> Unit,
+    onNext: () -> Unit
+) {
+    val appColors = LocalAppColors.current
+    val readyInCloud = hasValidSafFile && isSafInCloud && !rejectedLocalDownload
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        SafWizardProgressHeader(
+            currentStep = 1,
+            totalSteps = 4,
+            stepTitle = AppStrings.get("saf_step1_title"),
+            stepLabelFormat = AppStrings.get("saf_wizard_step_format")
+        )
+        Spacer(Modifier.height(14.dp))
+        SafPickerNavigationTipBanner(tipText = AppStrings.get("saf_picker_menu_tip"))
+        Spacer(Modifier.height(14.dp))
+        if (rejectedLocalDownload) {
+            SafDownloadsBlockedCard(
+                title = AppStrings.get("saf_wrong_folder_downloads_title"),
+                body = AppStrings.get("saf_wrong_folder_downloads_body"),
+                buttonText = AppStrings.get("saf_repick_in_drive_btn"),
+                onRepickInDrive = onCreateFile
+            )
+            Spacer(Modifier.height(14.dp))
+        }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = appColors.surface),
+            border = BorderStroke(
+                1.dp,
+                if (readyInCloud) appColors.secondary.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant
+            )
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                if (readyInCloud) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = appColors.secondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = AppStrings.get("saf_drive_verified_badge"),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = appColors.secondary
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = onCreateFile,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Text(
+                            AppStrings.get("saf_change_file_btn"),
+                            color = appColors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = onCreateFile,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = appColors.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    ) {
+                        Icon(Icons.Default.NoteAdd, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            AppStrings.get("saf_create_file_btn"),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        onClick = onSelectExistingFile,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            AppStrings.get("saf_select_existing_btn"),
+                            color = appColors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = onNext,
+            enabled = readyInCloud,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = appColors.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
+            )
+        ) {
+            Text(
+                AppStrings.get("saf_next_step_btn"),
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
 
-    DriveMobileDataWalkthroughCard(
-        onOpenGoogleDrive = onOpenGoogleDrive,
-        initiallyExpanded = !hasValidSafFile
-    )
+@Composable
+private fun SafOwnerStep2MobileData(
+    onOpenGoogleDrive: () -> Unit,
+    onBack: () -> Unit,
+    onNext: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        SafWizardProgressHeader(
+            currentStep = 2,
+            totalSteps = 4,
+            stepTitle = AppStrings.get("saf_step2_wifi_title"),
+            stepLabelFormat = AppStrings.get("saf_wizard_step_format")
+        )
+        Spacer(Modifier.height(14.dp))
+        DriveMobileDataWalkthroughCard(
+            onOpenGoogleDrive = onOpenGoogleDrive,
+            isPartner = false,
+            initiallyExpanded = true
+        )
+        Spacer(Modifier.height(16.dp))
+        SafWizardNavRow(
+            backText = AppStrings.get("saf_back_step_btn"),
+            nextText = AppStrings.get("saf_step2_done_next_btn"),
+            onBack = onBack,
+            onNext = onNext
+        )
+    }
+}
 
-    Spacer(Modifier.height(10.dp))
+@Composable
+private fun SafOwnerStep3ShareViewer(
+    partnerEmailInput: String,
+    showEmailCopiedNotice: Boolean,
+    onPartnerEmailChanged: (String) -> Unit,
+    onCopyEmailAndOpenDrive: () -> Unit,
+    onBack: () -> Unit,
+    onNext: () -> Unit
+) {
+    val appColors = LocalAppColors.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        SafWizardProgressHeader(
+            currentStep = 3,
+            totalSteps = 4,
+            stepTitle = AppStrings.get("saf_step3_share_viewer_title"),
+            stepLabelFormat = AppStrings.get("saf_wizard_step_format")
+        )
+        Spacer(Modifier.height(14.dp))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = appColors.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = AppStrings.get("saf_step3_share_viewer_body"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = appColors.textPrimary
+                )
+                Spacer(Modifier.height(14.dp))
+                OutlinedTextField(
+                    value = partnerEmailInput,
+                    onValueChange = onPartnerEmailChanged,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(AppStrings.get("saf_partner_email_label")) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = appColors.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                    )
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = onCopyEmailAndOpenDrive,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = null,
+                        tint = appColors.textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = AppStrings.get("saf_copy_email_open_drive_btn"),
+                        color = appColors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (showEmailCopiedNotice) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = AppStrings.get("saf_email_copied_toast"),
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = appColors.secondary
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        SafWizardNavRow(
+            backText = AppStrings.get("saf_back_step_btn"),
+            nextText = AppStrings.get("saf_step3_done_next_btn"),
+            onBack = onBack,
+            onNext = onNext
+        )
+    }
+}
 
-    Text(
-        text = AppStrings.get("saf_autosync_timing_note"),
-        style = MaterialTheme.typography.bodySmall,
-        color = appColors.textSecondary,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.padding(horizontal = 8.dp)
-    )
-
-    if (hasValidSafFile) {
+@Composable
+private fun SafOwnerStep4GenerateCode(
+    onGenerateCode: () -> Unit,
+    onReviewSetupSteps: () -> Unit,
+    onBack: () -> Unit
+) {
+    val appColors = LocalAppColors.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        SafWizardProgressHeader(
+            currentStep = 4,
+            totalSteps = 4,
+            stepTitle = AppStrings.get("saf_step4_ready_title"),
+            stepLabelFormat = AppStrings.get("saf_wizard_step_format")
+        )
+        Spacer(Modifier.height(14.dp))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = appColors.surface),
+            border = BorderStroke(1.dp, appColors.secondary.copy(alpha = 0.5f))
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = appColors.secondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = AppStrings.get("saf_drive_verified_badge"),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = appColors.secondary
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = AppStrings.get("saf_autosync_timing_note"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = appColors.textSecondary
+                )
+            }
+        }
         Spacer(Modifier.height(16.dp))
         Button(
             onClick = onGenerateCode,
@@ -655,6 +972,30 @@ private fun SafOwnerSetupSection(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(
+                onClick = onBack,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text(AppStrings.get("saf_back_step_btn"), color = appColors.textSecondary)
+            }
+            TextButton(
+                onClick = onReviewSetupSteps,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+            ) {
+                Text(
+                    AppStrings.get("saf_review_setup_steps_btn"),
+                    color = appColors.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
