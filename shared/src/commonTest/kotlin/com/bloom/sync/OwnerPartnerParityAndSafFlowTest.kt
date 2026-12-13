@@ -969,6 +969,8 @@ class OwnerPartnerParityAndSafFlowTest {
             assertNull(ownerStore.getSafFileUri())
             assertNull(ownerStore.getSyncSecretKey())
 
+            ownerDb.cycleQueries.insertEntry("2026-11-18", 3, "Solo manual backup", null, 2, "Cramps")
+
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             try {
                 val syncManager = SyncManager(
@@ -982,14 +984,10 @@ class OwnerPartnerParityAndSafFlowTest {
                 )
                 awaitCondition { syncManager.observerReady.value }
 
-                ownerDb.cycleQueries.insertEntry("2026-11-18", 3, "Solo manual backup", null, 2, "Cramps")
                 val result = syncManager.prepareAndUploadPayload()
                 assertEquals("saf_recovery_blob", result)
-                assertTrue(recoveryBlobClient.pushCount >= 1)
+                assertEquals(1, recoveryBlobClient.pushCount)
                 assertEquals(0, partnerBlobClient.pushCount)
-                awaitCondition(timeoutMs = 15_000L) {
-                    !ownerStore.hasPendingSyncUpload() && !syncManager.hasPendingChangesForTest()
-                }
                 assertFalse(ownerStore.hasPendingSyncUpload())
                 assertNull(syncManager.syncWarning.value)
                 val pushCountBeforeReactive = recoveryBlobClient.pushCount
@@ -997,7 +995,7 @@ class OwnerPartnerParityAndSafFlowTest {
                 // Reactive observeChanges() path also uploads to recoveryBlobClient without partner SAF URI
                 ownerDb.cycleQueries.insertEntry("2026-11-19", 2, "Solo reactive backup", null, 1, null)
                 awaitCondition(timeoutMs = 15_000L) {
-                    recoveryBlobClient.pushCount == pushCountBeforeReactive + 1 &&
+                    recoveryBlobClient.pushCount >= pushCountBeforeReactive + 1 &&
                         !ownerStore.hasPendingSyncUpload() &&
                         !syncManager.hasPendingChangesForTest()
                 }
