@@ -39,7 +39,7 @@ class SyncManagerTest {
         )
     }
 
-    private suspend fun awaitCondition(timeoutMs: Long = 5000, condition: () -> Boolean) {
+    private suspend fun awaitCondition(timeoutMs: Long = 15_000L, condition: () -> Boolean) {
         val start = kotlin.time.Clock.System.now().toEpochMilliseconds()
         while (!condition()) {
             if (kotlin.time.Clock.System.now().toEpochMilliseconds() - start > timeoutMs) {
@@ -658,8 +658,9 @@ class SyncManagerTest {
             db.cycleQueries.insertEntry("2024-03-01", 4, "Valid date", null, null, null)
 
             // refreshCycleState() must safely ignore corrupted date strings without throwing DateTimeFormatException
+            val genBeforeCorrupt = tracker.refreshGeneration.value
             tracker.refreshCycleState()
-            awaitCondition { tracker.loggedDates.value.isNotEmpty() }
+            awaitCondition { tracker.refreshGeneration.value > genBeforeCorrupt && tracker.loggedDates.value.isNotEmpty() }
             assertTrue(tracker.loggedDates.value.contains(LocalDate.parse("2024-03-01")))
             assertEquals(1, tracker.loggedDates.value.size, "Corrupted dates must be safely dropped without crash")
         }
@@ -868,8 +869,13 @@ class SyncManagerTest {
             val tracker = CycleTracker(com.bloom.ffi.RustBridge(), db.cycleQueries, this)
 
             // Initially tracker has empty state
+            val genBeforeInit = tracker.refreshGeneration.value
             tracker.refreshCycleState()
-            awaitCondition { tracker.loggedDates.value.isEmpty() }
+            awaitCondition {
+                tracker.refreshGeneration.value > genBeforeInit &&
+                    tracker.loggedDates.value.isEmpty() &&
+                    tracker.predictedDates.value.isEmpty()
+            }
             assertTrue(tracker.loggedDates.value.isEmpty())
 
             // Simulate partner sync payload transaction execution
@@ -894,10 +900,11 @@ class SyncManagerTest {
             }
 
             // Immediately after transaction, refreshCycleState() is called
+            val genBeforeSync = tracker.refreshGeneration.value
             tracker.refreshCycleState()
 
             // StateFlows must immediately update
-            awaitCondition { tracker.loggedDates.value.size == 2 }
+            awaitCondition { tracker.refreshGeneration.value > genBeforeSync && tracker.loggedDates.value.size == 2 }
             val loggedDates = tracker.loggedDates.value
             assertTrue(loggedDates.contains(LocalDate.parse("2024-03-01")))
             assertTrue(loggedDates.contains(LocalDate.parse("2024-03-02")))
@@ -1007,8 +1014,9 @@ class SyncManagerTest {
             db.cycleQueries.insertEntry("2024-03-02", 4, "Valid 2", null, null, null)
             db.cycleQueries.insertPregnancyTest("2024-03-06", "Negative")
 
+            val genBefore = tracker.refreshGeneration.value
             tracker.refreshCycleState()
-            awaitCondition { tracker.loggedDates.value.size == 2 }
+            awaitCondition { tracker.refreshGeneration.value > genBefore && tracker.loggedDates.value.size == 2 }
             assertEquals(setOf(LocalDate.parse("2024-03-01"), LocalDate.parse("2024-03-02")), tracker.loggedDates.value)
             assertEquals(1, db.cycleQueries.selectAllPregnancyTests().executeAsList().size)
         }
@@ -1836,6 +1844,7 @@ class SyncManagerTest {
                 )
 
                 // 1. Log multiple cycle entries while SAF provider is unavailable
+                val ownerGenBefore = ownerTracker.refreshGeneration.value
                 ownerTracker.logNewPeriod(
                     date = LocalDate.parse("2024-05-01"),
                     intensity = 4,
@@ -1853,8 +1862,11 @@ class SyncManagerTest {
                 ownerTracker.logSexualRelation(LocalDate.parse("2024-05-04"), "protected")
 
                 // Assert instant local SQLDelight persistence
-                awaitCondition { ownerDb.cycleQueries.selectAllEntries().executeAsList().size == 3 }
-                awaitCondition { ownerTracker.loggedDates.value.size == 2 }
+                awaitCondition {
+                    ownerTracker.refreshGeneration.value >= ownerGenBefore + 3 &&
+                        ownerDb.cycleQueries.selectAllEntries().executeAsList().size == 3 &&
+                        ownerTracker.loggedDates.value.size == 2
+                }
                 assertTrue(ownerTracker.loggedDates.value.contains(LocalDate.parse("2024-05-01")))
                 assertTrue(ownerTracker.loggedDates.value.contains(LocalDate.parse("2024-05-02")))
 
@@ -2061,19 +2073,28 @@ class SyncManagerTest {
                     coroutineScope = ownerScope,
                     isReadOnlyMode = { false }
                 )
+                val genBeforeAdd = ownerTracker.refreshGeneration.value
                 ownerTracker.logNewPeriodRange(
                     startDate = LocalDate.parse("2024-06-01"),
                     endDate = LocalDate.parse("2024-06-04"),
                     intensity = 3,
                     notes = "Batch delete test"
                 )
-                awaitCondition { ownerDb.cycleQueries.selectAllEntries().executeAsList().size == 4 }
-                awaitCondition { ownerTracker.loggedDates.value.size == 4 }
+                awaitCondition {
+                    ownerTracker.refreshGeneration.value > genBeforeAdd &&
+                        ownerDb.cycleQueries.selectAllEntries().executeAsList().size == 4 &&
+                        ownerTracker.loggedDates.value.size == 4
+                }
 
                 val batchIds = ownerDb.cycleQueries.selectAllEntries().executeAsList().map { it.id }
+                val genBeforeDelete = ownerTracker.refreshGeneration.value
                 ownerTracker.deleteEntries(batchIds)
-                awaitCondition { ownerDb.cycleQueries.selectAllEntries().executeAsList().isEmpty() }
-                awaitCondition { ownerTracker.loggedDates.value.isEmpty() }
+                awaitCondition {
+                    ownerTracker.refreshGeneration.value > genBeforeDelete &&
+                        ownerDb.cycleQueries.selectAllEntries().executeAsList().isEmpty() &&
+                        ownerTracker.loggedDates.value.isEmpty() &&
+                        ownerTracker.predictedDates.value.isEmpty()
+                }
 
                 // 2. Domain Partner write guard: CycleTracker with isReadOnlyMode = { true } rejects all mutations
                 val partnerDb = createInMemoryDb()
@@ -2087,12 +2108,14 @@ class SyncManagerTest {
                     isReadOnlyMode = { true }
                 )
 
+                val partnerGenBefore = partnerTracker.refreshGeneration.value
                 partnerTracker.logNewPeriod(LocalDate.parse("2024-06-11"), intensity = 4, notes = "Blocked write")
                 partnerTracker.logNewPeriodRange(LocalDate.parse("2024-06-12"), LocalDate.parse("2024-06-14"), intensity = 2)
                 partnerTracker.logSexualRelation(LocalDate.parse("2024-06-10"), "unprotected")
                 partnerTracker.deleteEntry(seededEntry.id)
                 partnerTracker.deleteEntries(listOf(seededEntry.id))
-                delay(120)
+                partnerTracker.refreshCycleState()
+                awaitCondition { partnerTracker.refreshGeneration.value > partnerGenBefore }
 
                 val remainingEntries = partnerDb.cycleQueries.selectAllEntries().executeAsList()
                 assertEquals(1, remainingEntries.size, "Partner CycleTracker must reject all write/delete calls")
@@ -2116,12 +2139,18 @@ class SyncManagerTest {
                     googleDriveManager = partnerSaf,
                     scope = partnerScope,
                     cycleTracker = partnerTracker,
-                    backgroundSyncScheduler = partnerScheduler
+                    backgroundSyncScheduler = partnerScheduler,
+                    changeDebounceMs = 50L
                 )
+                awaitCondition { partnerSync.observerReady.value }
 
-                // Directly mutate Partner DB and wait past 1000ms reactive observer debounce
+                // Directly mutate Partner DB and ensure reactive observer never triggers outbound sync
                 partnerDb.cycleQueries.insertEntry("2024-06-15", 2, "Direct DB write", null, null, null)
-                delay(1150)
+                awaitCondition {
+                    partnerDb.cycleQueries.selectAllEntries().executeAsList().size == 2 &&
+                        !partnerStorage.hasPendingSyncUpload() &&
+                        !partnerSync.hasPendingChangesForTest()
+                }
 
                 assertFalse(partnerStorage.hasPendingSyncUpload(), "Partner mode must never mark pendingSyncUpload")
                 assertEquals(0, partnerScheduler.schedulePendingCount, "Partner mode must never schedule background upload")

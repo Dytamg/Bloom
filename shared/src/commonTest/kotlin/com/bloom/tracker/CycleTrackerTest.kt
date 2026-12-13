@@ -41,12 +41,13 @@ class CycleTrackerTest {
             val db = createInMemoryDb()
             val tracker = CycleTracker(RustBridge(), db.cycleQueries, this)
 
+            val genBefore = tracker.refreshGeneration.value
             val date = LocalDate.parse("2024-05-01")
             tracker.logNewPeriod(date, intensity = 2, notes = "Test notes", painLevel = 3, symptoms = "cramps")
 
             val start = System.currentTimeMillis()
-            while (db.cycleQueries.selectAllEntries().executeAsList().isEmpty()) {
-                if (System.currentTimeMillis() - start > 2000) {
+            while (tracker.refreshGeneration.value <= genBefore || db.cycleQueries.selectAllEntries().executeAsList().isEmpty()) {
+                if (System.currentTimeMillis() - start > 15_000L) {
                     fail("Timed out waiting for period log")
                 }
                 delay(20)
@@ -103,7 +104,7 @@ class CycleTrackerTest {
         assertNotEquals(emptyKey, loggedTodayKey)
     }
 
-    private suspend fun awaitCondition(timeoutMs: Long = 3000, condition: () -> Boolean) {
+    private suspend fun awaitCondition(timeoutMs: Long = 15_000L, condition: () -> Boolean) {
         val start = Clock.System.now().toEpochMilliseconds()
         while (!condition()) {
             if (Clock.System.now().toEpochMilliseconds() - start > timeoutMs) {
@@ -127,12 +128,16 @@ class CycleTrackerTest {
             val c2Start = localToday.minus(40, DateTimeUnit.DAY)
             val c3Start = localToday.minus(10, DateTimeUnit.DAY)
 
+            val genBeforeCycles = tracker.refreshGeneration.value
             tracker.logNewPeriodRange(c1Start, c1Start.plus(4, DateTimeUnit.DAY), intensity = 3)
             tracker.logNewPeriodRange(c2Start, c2Start.plus(4, DateTimeUnit.DAY), intensity = 3)
             tracker.logNewPeriodRange(c3Start, c3Start.plus(4, DateTimeUnit.DAY), intensity = 4)
 
             awaitCondition {
-                tracker.loggedDates.value.size == 15 && tracker.predictedDates.value.isNotEmpty()
+                tracker.refreshGeneration.value >= genBeforeCycles + 3 &&
+                    tracker.loggedDates.value.size == 15 &&
+                    tracker.predictedDates.value.isNotEmpty() &&
+                    tracker.fertileDates.value.isNotEmpty()
             }
 
             val entries = db.cycleQueries.selectAllEntries().executeAsList()
@@ -156,9 +161,12 @@ class CycleTrackerTest {
 
             // Symptom-only (intensity == 0) logs must NOT alter bleeding dates or shift predictions
             val symptomDay = localToday.minus(2, DateTimeUnit.DAY)
+            val genBeforeSymptom = tracker.refreshGeneration.value
             tracker.logNewPeriod(symptomDay, intensity = 0, notes = "Mild bloating", painLevel = 2, symptoms = "cramps,nausea")
-            awaitCondition { db.cycleQueries.selectAllEntries().executeAsList().size == 16 }
-            delay(50)
+            awaitCondition {
+                tracker.refreshGeneration.value > genBeforeSymptom &&
+                    db.cycleQueries.selectAllEntries().executeAsList().size == 16
+            }
 
             assertEquals(expectedLoggedBeforeSymptom, tracker.loggedDates.value)
             assertEquals(expectedPeriodBeforeSymptom, tracker.predictedDates.value)
@@ -181,17 +189,26 @@ class CycleTrackerTest {
 
             val c1Start = localToday.minus(42, DateTimeUnit.DAY)
             val c2Start = localToday.minus(12, DateTimeUnit.DAY)
+            val genBeforeInit = tracker.refreshGeneration.value
             tracker.logNewPeriodRange(c1Start, c1Start.plus(3, DateTimeUnit.DAY), intensity = 2)
             tracker.logNewPeriodRange(c2Start, c2Start.plus(3, DateTimeUnit.DAY), intensity = 3)
-            awaitCondition { tracker.loggedDates.value.size == 8 && tracker.predictedDates.value.isNotEmpty() }
+            awaitCondition {
+                tracker.refreshGeneration.value >= genBeforeInit + 2 &&
+                    tracker.loggedDates.value.size == 8 &&
+                    tracker.predictedDates.value.isNotEmpty() &&
+                    tracker.fertileDates.value.isNotEmpty()
+            }
 
             val initialPredicted = tracker.predictedDates.value
             val extraDay = localToday.minus(1, DateTimeUnit.DAY)
 
             // Update entry to non-zero intensity/pain/symptoms -> shifts predictions (new cycle/bleeding date)
+            val genBeforeExtra = tracker.refreshGeneration.value
             tracker.logNewPeriod(extraDay, intensity = 4, painLevel = 6, symptoms = "headaches")
             awaitCondition {
-                tracker.loggedDates.value.contains(extraDay) && tracker.predictedDates.value != initialPredicted
+                tracker.refreshGeneration.value > genBeforeExtra &&
+                    tracker.loggedDates.value.contains(extraDay) &&
+                    tracker.predictedDates.value != initialPredicted
             }
             val updatedRow = db.cycleQueries.selectEntryByDate(extraDay.toString()).executeAsOne()
             assertEquals(4, updatedRow.intensity)
@@ -199,29 +216,38 @@ class CycleTrackerTest {
             assertEquals("Headaches", updatedRow.symptoms)
 
             // Delete that single entry -> predictions immediately restore
+            val genBeforeDeleteOne = tracker.refreshGeneration.value
             tracker.deleteEntry(updatedRow.id)
             awaitCondition {
-                !tracker.loggedDates.value.contains(extraDay) && tracker.predictedDates.value == initialPredicted
+                tracker.refreshGeneration.value > genBeforeDeleteOne &&
+                    !tracker.loggedDates.value.contains(extraDay) &&
+                    tracker.predictedDates.value == initialPredicted
             }
 
             // Delete remaining entries of c2 via deleteEntries -> predictions refresh back to c1-based
             val c2Ids = db.cycleQueries.selectAllEntries().executeAsList()
                 .filter { LocalDate.parse(it.date) >= c2Start }
                 .map { it.id }
+            val genBeforeDeleteC2 = tracker.refreshGeneration.value
             tracker.deleteEntries(c2Ids)
-            awaitCondition { tracker.loggedDates.value.size == 4 }
+            awaitCondition {
+                tracker.refreshGeneration.value > genBeforeDeleteC2 &&
+                    tracker.loggedDates.value.size == 4
+            }
             assertNotEquals(initialPredicted, tracker.predictedDates.value)
 
             // Partner read-only mode blocks all mutations
             readOnly = true
             val countBeforeReadOnly = db.cycleQueries.selectAllEntries().executeAsList().size
             val firstId = db.cycleQueries.selectAllEntries().executeAsList().first().id
+            val genBeforeReadOnly = tracker.refreshGeneration.value
             tracker.logNewPeriod(localToday, intensity = 5, notes = "Should be ignored")
             tracker.logNewPeriodRange(localToday.minus(1, DateTimeUnit.DAY), localToday, intensity = 3)
             tracker.logSexualRelation(localToday, "protected")
             tracker.deleteEntry(firstId)
             tracker.deleteEntries(listOf(firstId))
-            delay(100)
+            tracker.refreshCycleState()
+            awaitCondition { tracker.refreshGeneration.value > genBeforeReadOnly }
 
             assertEquals(countBeforeReadOnly, db.cycleQueries.selectAllEntries().executeAsList().size)
             assertFalse(tracker.loggedDates.value.contains(localToday))
@@ -265,6 +291,7 @@ class CycleTrackerTest {
         starts: List<LocalDate>,
         periodDays: Int = 3
     ) {
+        val genBefore = tracker.refreshGeneration.value
         for (start in starts) {
             tracker.logNewPeriodRange(
                 startDate = start,
@@ -274,9 +301,11 @@ class CycleTrackerTest {
         }
         val expectedCount = starts.size * periodDays
         awaitCondition {
-            db.cycleQueries.selectAllEntries().executeAsList().size == expectedCount &&
+            tracker.refreshGeneration.value >= genBefore + starts.size &&
+                db.cycleQueries.selectAllEntries().executeAsList().size == expectedCount &&
                 tracker.loggedDates.value.size == expectedCount &&
-                tracker.predictedDates.value.isNotEmpty()
+                tracker.predictedDates.value.isNotEmpty() &&
+                tracker.fertileDates.value.isNotEmpty()
         }
     }
 

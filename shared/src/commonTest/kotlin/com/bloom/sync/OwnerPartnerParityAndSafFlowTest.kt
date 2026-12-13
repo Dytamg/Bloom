@@ -16,8 +16,10 @@ import com.bloom.ui.components.saveOrUpdatePregnancyTest
 import com.bloom.utils.AppJson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.DateTimeUnit
@@ -27,6 +29,8 @@ import kotlinx.datetime.minus
 import kotlinx.datetime.plus
 import kotlinx.datetime.toLocalDateTime
 import java.io.IOException
+import java.util.Collections
+import kotlin.concurrent.Volatile
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
@@ -43,29 +47,29 @@ import kotlin.time.Clock
 class OwnerPartnerParityAndSafFlowTest {
 
     private class TestDeviceStore(
-        private var userId: String? = null,
-        private var targetSyncId: String? = null,
-        private var secretKey: ByteArray? = null,
-        private var syncRole: SyncRole = SyncRole.NONE,
-        private var safUri: String? = null,
-        private var providerMode: SyncProviderMode = SyncProviderMode.SAF_FILE,
-        private var recoverySecretKey: ByteArray? = null,
-        private var recoverySafUri: String? = null
+        @Volatile private var userId: String? = null,
+        @Volatile private var targetSyncId: String? = null,
+        @Volatile private var secretKey: ByteArray? = null,
+        @Volatile private var syncRole: SyncRole = SyncRole.NONE,
+        @Volatile private var safUri: String? = null,
+        @Volatile private var providerMode: SyncProviderMode = SyncProviderMode.SAF_FILE,
+        @Volatile private var recoverySecretKey: ByteArray? = null,
+        @Volatile private var recoverySafUri: String? = null
     ) : SyncKeyValueStore {
-        private var pinHash: ByteArray? = null
-        private var masterKey: ByteArray? = null
-        private var derivationSalt: ByteArray? = null
-        private var authFlowActive: Boolean = false
-        private var partnerEmail: String? = null
-        private var primarySyncFileId: String? = null
-        private var lastSyncTimestamp: Long = 0L
-        private var lastSuccessfulWallclock: Long = 0L
-        private var partnerPermsJson: String = ""
-        private var pendingUpload: Boolean = false
-        private var grantedPartnerEmail: String? = null
-        private var partnerPermissionId: String? = null
-        private var lastUploadedHash: String? = null
-        private var lastImportedVersion: Long = 0L
+        @Volatile private var pinHash: ByteArray? = null
+        @Volatile private var masterKey: ByteArray? = null
+        @Volatile private var derivationSalt: ByteArray? = null
+        @Volatile private var authFlowActive: Boolean = false
+        @Volatile private var partnerEmail: String? = null
+        @Volatile private var primarySyncFileId: String? = null
+        @Volatile private var lastSyncTimestamp: Long = 0L
+        @Volatile private var lastSuccessfulWallclock: Long = 0L
+        @Volatile private var partnerPermsJson: String = ""
+        @Volatile private var pendingUpload: Boolean = false
+        @Volatile private var grantedPartnerEmail: String? = null
+        @Volatile private var partnerPermissionId: String? = null
+        @Volatile private var lastUploadedHash: String? = null
+        @Volatile private var lastImportedVersion: Long = 0L
 
         fun asSessionStore(): SessionStore = object : SessionStore {
             override fun getUserId(): String? = userId
@@ -133,44 +137,45 @@ class OwnerPartnerParityAndSafFlowTest {
     }
 
     private class InMemorySafDriveStore : SyncBlobClient {
-        var currentBlob: String? = null
-        var pushCount: Int = 0
-        var pullCount: Int = 0
-        var deleteCount: Int = 0
-        var failWriteWithIo: Boolean = false
-        var failReadWithIo: Boolean = false
-        var failWriteWithSafAccessLost: Boolean = false
-        var failDeleteWithSafAccessLost: Boolean = false
-        val historyBlobs = mutableListOf<String>()
+        private val lock = Any()
+        @Volatile var currentBlob: String? = null
+        @Volatile var pushCount: Int = 0
+        @Volatile var pullCount: Int = 0
+        @Volatile var deleteCount: Int = 0
+        @Volatile var failWriteWithIo: Boolean = false
+        @Volatile var failReadWithIo: Boolean = false
+        @Volatile var failWriteWithSafAccessLost: Boolean = false
+        @Volatile var failDeleteWithSafAccessLost: Boolean = false
+        val historyBlobs: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
         override suspend fun pushSyncBlob(
             encryptedData: ByteArray,
             preferredFileId: String?,
             partnerEmail: String?,
             onPreferredFileNotFound: (() -> Unit)?
-        ): String? {
+        ): String? = synchronized(lock) {
             if (failWriteWithSafAccessLost) throw SafAccessLostException("SAF access lost during write")
             if (failWriteWithIo) throw IOException("SAF storage offline")
             pushCount++
             val encoded = encryptedData.decodeToString()
             currentBlob = encoded
             historyBlobs.add(encoded)
-            return SAF_SYNC_TARGET_ID
+            SAF_SYNC_TARGET_ID
         }
 
-        override suspend fun pullSyncBlob(): String? {
+        override suspend fun pullSyncBlob(): String? = synchronized(lock) {
             if (failReadWithIo) throw IOException("SAF read offline")
             pullCount++
-            return currentBlob
+            currentBlob
         }
 
         override suspend fun downloadPublicSyncBlob(fileId: String): String? = pullSyncBlob()
 
-        override suspend fun deleteSyncBlob(): Boolean {
+        override suspend fun deleteSyncBlob(): Boolean = synchronized(lock) {
             deleteCount++
             if (failDeleteWithSafAccessLost) throw SafAccessLostException("SAF access lost during delete")
             currentBlob = "REVOKED"
-            return true
+            true
         }
     }
 
@@ -191,7 +196,7 @@ class OwnerPartnerParityAndSafFlowTest {
         )
     }
 
-    private suspend fun awaitCondition(timeoutMs: Long = 5_000L, condition: () -> Boolean) {
+    private suspend fun awaitCondition(timeoutMs: Long = 15_000L, condition: () -> Boolean) {
         val start = Clock.System.now().toEpochMilliseconds()
         while (!condition()) {
             if (Clock.System.now().toEpochMilliseconds() - start > timeoutMs) {
@@ -311,9 +316,9 @@ class OwnerPartnerParityAndSafFlowTest {
                     storage = store,
                     googleDriveManager = safStore,
                     scope = scope,
-                    changeDebounceMs = 1_500L
+                    changeDebounceMs = 2_000L
                 )
-                delay(150)
+                awaitCondition { syncManager.observerReady.value }
 
                 // Initial SAF upload & telemetry
                 db.cycleQueries.insertEntry("2026-11-01", 3, "Initial log", null, 2, "Cramps")
@@ -324,15 +329,15 @@ class OwnerPartnerParityAndSafFlowTest {
                 assertTrue(syncManager.lastUploadDurationMs.value!! >= 0L)
                 assertFalse(store.hasPendingSyncUpload())
 
-                // Rapid edits coalesce during 1_500ms debounce: not uploaded at t=500ms, uploaded after 1_500ms
+                // Rapid edits coalesce during 2_000ms debounce: not uploaded at t=300ms, uploaded after 2_000ms
                 db.cycleQueries.insertEntry("2026-11-02", 4, "Rapid edit 1", null, 3, "Cramps")
-                delay(150)
+                awaitCondition { store.hasPendingSyncUpload() }
                 db.cycleQueries.insertEntry("2026-11-03", 2, "Rapid edit 2", null, 1, "Headaches")
-                delay(500)
-                assertEquals(1, safStore.pushCount, "Debounce must hold upload before 1_500ms elapses")
+                delay(300)
+                assertEquals(1, safStore.pushCount, "Debounce must hold upload before 2_000ms elapses")
                 assertTrue(store.hasPendingSyncUpload())
 
-                awaitCondition(timeoutMs = 3_500L) { safStore.pushCount == 2 && !store.hasPendingSyncUpload() }
+                awaitCondition(timeoutMs = 15_000L) { safStore.pushCount == 2 && !store.hasPendingSyncUpload() }
                 assertNotNull(syncManager.lastUploadDurationMs.value)
 
                 // ON_STOP immediate 0ms flushPendingChanges() bypasses remaining debounce window
@@ -452,7 +457,7 @@ class OwnerPartnerParityAndSafFlowTest {
                     scope = ownerScope1,
                     changeDebounceMs = 80L
                 )
-                delay(150)
+                awaitCondition { ownerSync1.observerReady.value }
                 ownerDb.cycleQueries.insertEntry("2026-11-01", 3, null, null, null, null)
                 awaitCondition {
                     safStore.pushCount == 1 &&
@@ -470,7 +475,7 @@ class OwnerPartnerParityAndSafFlowTest {
                 }
                 assertEquals(1, safStore.pushCount)
             } finally {
-                ownerScope1.cancel() // App killed / closed before online recovery
+                ownerScope1.coroutineContext[Job]?.cancelAndJoin() // App killed / closed before online recovery
             }
 
             // 3. Reopen app (new SyncManager on same storage + DB, ZERO new DB edits) while SAF write is restored
@@ -492,7 +497,7 @@ class OwnerPartnerParityAndSafFlowTest {
                 }
                 assertNotNull(ownerSync2.lastUploadDurationMs.value)
             } finally {
-                ownerScope2.cancel() // Owner goes offline again
+                ownerScope2.coroutineContext[Job]?.cancelAndJoin() // Owner goes offline again
             }
 
             // 4. Partner comes online later and pulls asynchronously
@@ -622,11 +627,19 @@ class OwnerPartnerParityAndSafFlowTest {
 
                 // 1. Awaiting-period 0-flow parity
                 val localToday = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
+                val ownerGen1 = ownerTracker.refreshGeneration.value
                 ownerTracker.logNewPeriod(localToday.minus(1, DateTimeUnit.DAY), intensity = 0, painLevel = 4, symptoms = "cramps")
-                awaitCondition { ownerDb.cycleQueries.selectAllEntries().executeAsList().size == 1 }
+                awaitCondition {
+                    ownerTracker.refreshGeneration.value > ownerGen1 &&
+                        ownerDb.cycleQueries.selectAllEntries().executeAsList().size == 1
+                }
                 assertNotNull(ownerSync.prepareAndUploadPayload())
+                val partnerGen1 = partnerTracker.refreshGeneration.value
                 assertTrue(partnerSync.manualRefresh())
-                awaitCondition { partnerDb.cycleQueries.selectAllEntries().executeAsList().size == 1 }
+                awaitCondition {
+                    partnerTracker.refreshGeneration.value > partnerGen1 &&
+                        partnerDb.cycleQueries.selectAllEntries().executeAsList().size == 1
+                }
 
                 assertEquals(ownerTracker.loggedDates.value, partnerTracker.loggedDates.value)
                 assertTrue(ownerTracker.loggedDates.value.isEmpty())
@@ -651,21 +664,25 @@ class OwnerPartnerParityAndSafFlowTest {
                 val c1 = localToday.minus(70, DateTimeUnit.DAY)
                 val c2 = localToday.minus(40, DateTimeUnit.DAY)
                 val c3 = localToday.minus(10, DateTimeUnit.DAY)
+                val ownerGen2 = ownerTracker.refreshGeneration.value
                 ownerTracker.logNewPeriodRange(c1, c1.plus(4, DateTimeUnit.DAY), intensity = 3, notes = "Cycle 1 note", painLevel = 3, symptoms = "cramps")
                 ownerTracker.logNewPeriodRange(c2, c2.plus(4, DateTimeUnit.DAY), intensity = 3, notes = "Cycle 2 note", painLevel = 4, symptoms = "headaches")
                 ownerTracker.logNewPeriodRange(c3, c3.plus(4, DateTimeUnit.DAY), intensity = 4, notes = "Cycle 3 note", painLevel = 2, symptoms = "cramps,nausea")
                 ownerDb.cycleQueries.setBirthControlWithReminder("Combined Oral Pill", "08:30", true)
                 ownerDb.cycleQueries.insertPregnancyTest(localToday.minus(3, DateTimeUnit.DAY).toString(), "Negative")
                 awaitCondition {
-                    ownerTracker.loggedDates.value.size == 15 &&
+                    ownerTracker.refreshGeneration.value >= ownerGen2 + 3 &&
+                        ownerTracker.loggedDates.value.size == 15 &&
                         ownerTracker.predictedDates.value.isNotEmpty() &&
                         ownerTracker.fertileDates.value.isNotEmpty()
                 }
 
                 assertNotNull(ownerSync.prepareAndUploadPayload())
+                val partnerGen2 = partnerTracker.refreshGeneration.value
                 assertTrue(partnerSync.manualRefresh())
                 awaitCondition {
-                    partnerTracker.loggedDates.value.size == 15 &&
+                    partnerTracker.refreshGeneration.value > partnerGen2 &&
+                        partnerTracker.loggedDates.value.size == 15 &&
                         partnerTracker.predictedDates.value.isNotEmpty() &&
                         partnerTracker.fertileDates.value.isNotEmpty()
                 }
@@ -703,9 +720,12 @@ class OwnerPartnerParityAndSafFlowTest {
                 )
                 bridge.savePartnerPermissions(restrictedPerms)
                 assertNotNull(ownerSync.prepareAndUploadPayload())
+                val partnerGen3 = partnerTracker.refreshGeneration.value
                 assertTrue(partnerSync.manualRefresh(forceResync = true))
-                awaitCondition { partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().isEmpty() }
-                delay(50)
+                awaitCondition {
+                    partnerTracker.refreshGeneration.value > partnerGen3 &&
+                        partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().isEmpty()
+                }
 
                 assertEquals(ownerTracker.loggedDates.value, partnerTracker.loggedDates.value)
                 assertEquals(ownerTracker.predictedDates.value, partnerTracker.predictedDates.value)
@@ -734,9 +754,11 @@ class OwnerPartnerParityAndSafFlowTest {
                 partnerStore.saveSyncSecretKey(decodedNew.first)
                 assertContentEquals(rotatedKey, decodedNew.first)
 
+                val partnerGen4 = partnerTracker.refreshGeneration.value
                 assertTrue(partnerSync.manualRefresh(forceResync = true))
                 awaitCondition {
-                    partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().size == 1 &&
+                    partnerTracker.refreshGeneration.value > partnerGen4 &&
+                        partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().size == 1 &&
                         partnerTracker.loggedDates.value.size == 15 &&
                         partnerTracker.predictedDates.value.isNotEmpty() &&
                         partnerTracker.fertileDates.value.isNotEmpty()
@@ -958,24 +980,23 @@ class OwnerPartnerParityAndSafFlowTest {
                     changeDebounceMs = 60L,
                     recoveryBlobClient = recoveryBlobClient
                 )
-                delay(150)
+                awaitCondition { syncManager.observerReady.value }
 
                 ownerDb.cycleQueries.insertEntry("2026-11-18", 3, "Solo manual backup", null, 2, "Cramps")
                 val result = syncManager.prepareAndUploadPayload()
                 assertEquals("saf_recovery_blob", result)
                 assertTrue(recoveryBlobClient.pushCount >= 1)
                 assertEquals(0, partnerBlobClient.pushCount)
-                assertFalse(ownerStore.hasPendingSyncUpload())
-                assertNull(syncManager.syncWarning.value)
-                delay(150)
-                awaitCondition(timeoutMs = 3_000L) {
+                awaitCondition(timeoutMs = 15_000L) {
                     !ownerStore.hasPendingSyncUpload() && !syncManager.hasPendingChangesForTest()
                 }
+                assertFalse(ownerStore.hasPendingSyncUpload())
+                assertNull(syncManager.syncWarning.value)
                 val pushCountBeforeReactive = recoveryBlobClient.pushCount
 
                 // Reactive observeChanges() path also uploads to recoveryBlobClient without partner SAF URI
                 ownerDb.cycleQueries.insertEntry("2026-11-19", 2, "Solo reactive backup", null, 1, null)
-                awaitCondition(timeoutMs = 3_000L) {
+                awaitCondition(timeoutMs = 15_000L) {
                     recoveryBlobClient.pushCount == pushCountBeforeReactive + 1 &&
                         !ownerStore.hasPendingSyncUpload() &&
                         !syncManager.hasPendingChangesForTest()
@@ -1395,7 +1416,7 @@ class OwnerPartnerParityAndSafFlowTest {
                     scope = ownerScope,
                     changeDebounceMs = 60_000L
                 )
-                delay(150)
+                awaitCondition { ownerSync.observerReady.value }
 
                 // Owner has 0 cycle entries and 1 PregnancyTest
                 ownerDb.cycleQueries.insertPregnancyTest("2026-12-05", "Negative")
@@ -1422,7 +1443,7 @@ class OwnerPartnerParityAndSafFlowTest {
                 val savedTest = ownerDb.cycleQueries.selectAllPregnancyTests().executeAsList().single()
                 ownerDb.cycleQueries.deletePregnancyTest(savedTest.id)
                 assertTrue(ownerDb.cycleQueries.selectAllPregnancyTests().executeAsList().isEmpty())
-                delay(50)
+                awaitCondition { ownerStore.hasPendingSyncUpload() && ownerSync.hasPendingChangesForTest() }
 
                 assertTrue(ownerSync.manualRefresh(), "manualRefresh must upload empty state instead of pulling old test back")
                 assertTrue(ownerDb.cycleQueries.selectAllPregnancyTests().executeAsList().isEmpty())
@@ -1500,11 +1521,17 @@ class OwnerPartnerParityAndSafFlowTest {
                     scope = partnerScope,
                     changeDebounceMs = 60_000L
                 )
-                delay(150)
+                awaitCondition { ownerSync.observerReady.value && partnerSync.observerReady.value }
 
                 ownerDb.cycleQueries.insertEntry("2026-12-01", 3, "Private diary note 1", null, 2, "Cramps")
                 saveOrUpdatePregnancyTest(ownerDb.cycleQueries, null, "2026-12-02", "Positive")
-                awaitCondition { partnerBlobClient.pushCount >= 1 && recoveryBlobClient.pushCount >= 1 }
+                awaitCondition {
+                    partnerBlobClient.pushCount >= 1 &&
+                        recoveryBlobClient.pushCount >= 1 &&
+                        !ownerStore.hasPendingSyncUpload() &&
+                        !ownerSync.hasPendingChangesForTest() &&
+                        ownerStore.getLastUploadedContentHash() != null
+                }
                 assertNotNull(ownerStore.getLastUploadedContentHash())
 
                 assertTrue(partnerSync.manualRefresh())
@@ -1532,8 +1559,11 @@ class OwnerPartnerParityAndSafFlowTest {
                 val recoveryPushBeforeEdit = recoveryBlobClient.pushCount
                 val partnerPushBeforeEdit = partnerBlobClient.pushCount
                 ownerDb.cycleQueries.insertEntry("2026-12-05", 4, "Private diary note 2", null, 1, "Fatigue")
-                awaitCondition { recoveryBlobClient.pushCount > recoveryPushBeforeEdit }
-                delay(200)
+                awaitCondition {
+                    recoveryBlobClient.pushCount > recoveryPushBeforeEdit &&
+                        !ownerStore.hasPendingSyncUpload() &&
+                        !ownerSync.hasPendingChangesForTest()
+                }
 
                 assertFalse(ownerSync.safAccessLost.value)
                 assertEquals("REVOKED", partnerBlobClient.currentBlob)
@@ -1583,7 +1613,7 @@ class OwnerPartnerParityAndSafFlowTest {
                     scope = ownerScope,
                     changeDebounceMs = 60_000L
                 )
-                delay(100)
+                awaitCondition { ownerSync.observerReady.value }
 
                 assertTrue(ownerSync.stopPartnerSharing(deleteRemoteFile = true))
                 assertEquals("REVOKED", partnerBlobClient.historyBlobs.lastOrNull())

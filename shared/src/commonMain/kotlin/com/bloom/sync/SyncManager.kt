@@ -222,6 +222,9 @@ class SyncManager(
     private val _lastPullDurationMs = MutableStateFlow<Long?>(null)
     val lastPullDurationMs: StateFlow<Long?> = _lastPullDurationMs.asStateFlow()
 
+    private val _observerReady = MutableStateFlow(false)
+    val observerReady: StateFlow<Boolean> = _observerReady.asStateFlow()
+
     internal fun hasPendingChangesForTest(): Boolean = hasPendingChanges.value
 
     private fun recordSuccessfulSyncWallclock(timestampMs: Long = Clock.System.now().toEpochMilliseconds()) {
@@ -294,6 +297,23 @@ class SyncManager(
         }
     }
 
+    private fun markObserverReady() {
+        if (!_observerReady.value) _observerReady.value = true
+    }
+
+    private fun handleObservedDbChange() {
+        if (isOwnerMode()) {
+            hasPendingChanges.value = true
+            pendingSyncCoordinator.markPendingAndSchedule(isOwnerMode = true)
+        }
+    }
+
+    private suspend fun flushObservedDbChange() {
+        if (isOwnerMode() && hasPendingChanges.value) {
+            prepareAndUploadPayload()
+        }
+    }
+
     private fun observeChanges() {
         flushPendingChangesOnStartup()
         val birthControlFlow = queries.getBirthControl().asFlow().mapToOneOrNull(Dispatchers.IO)
@@ -304,19 +324,11 @@ class SyncManager(
         combine(birthControlFlow, entriesFlow, ptFlow, remindersFlow) { _, _, _, _ ->
             Unit
         }
+            .onEach { markObserverReady() }
             .drop(1) // Skip initial DB snapshot emitted upon collection
-            .onEach {
-                if (isOwnerMode()) {
-                    hasPendingChanges.value = true
-                    pendingSyncCoordinator.markPendingAndSchedule(isOwnerMode = true)
-                }
-            }
+            .onEach { handleObservedDbChange() }
             .debounce(changeDebounceMs.milliseconds) // Avoid rapid consecutive uploads, but keep delay low
-            .onEach {
-                if (isOwnerMode() && hasPendingChanges.value) {
-                    prepareAndUploadPayload()
-                }
-            }
+            .onEach { flushObservedDbChange() }
             .catch { e ->
                 if (e is CancellationException) throw e
                 _syncWarning.value = e.message ?: "Sync change observer failed."

@@ -64,9 +64,13 @@ jobs:
         run: |
           python3 scripts/ub_gate.py --max-crap 10 --max-dup 0.80
 
-      - name: Run Gradle Unit Tests and Lint
+      - name: Run Gradle Unit Tests
         run: |
-          ./gradlew :shared:allTests :androidApp:lintRelease :androidApp:bundleRelease
+          ./gradlew :shared:allTests
+
+      - name: Run Android Lint and Release Bundle
+        run: |
+          ./gradlew :androidApp:lintRelease :androidApp:bundleRelease
 
       - name: Run Trivy Security Scan
         uses: aquasecurity/trivy-action@master

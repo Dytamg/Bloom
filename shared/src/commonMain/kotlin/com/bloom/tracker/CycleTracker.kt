@@ -70,6 +70,7 @@ class CycleTracker(
     var isReadOnlyMode: () -> Boolean = { false }
 ) {
     private val trackerMutex = Mutex()
+    private val refreshMutex = Mutex()
 
     private val _loggedDates = MutableStateFlow<Set<LocalDate>>(emptySet())
     val loggedDates: StateFlow<Set<LocalDate>> = _loggedDates.asStateFlow()
@@ -82,6 +83,9 @@ class CycleTracker(
     
     private val _currentCycleDay = MutableStateFlow<Int>(1)
     val currentCycleDay: StateFlow<Int> = _currentCycleDay.asStateFlow()
+
+    private val _refreshGeneration = MutableStateFlow(0L)
+    val refreshGeneration: StateFlow<Long> = _refreshGeneration.asStateFlow()
 
     private fun sanitizeNote(note: String?): String? {
         if (note == null) return null
@@ -281,41 +285,33 @@ class CycleTracker(
         }
     }
 
-    private fun refreshCycleStateInternal() {
+    private fun parseLocalDateOrNull(rawDate: String, stripTime: Boolean): LocalDate? {
+        return try {
+            val cleanDate = if (stripTime) rawDate.substringBefore("T") else rawDate
+            LocalDate.parse(cleanDate)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun refreshCycleStateInternal() {
+        refreshMutex.withLock {
             val history = cycleQueries.selectAllEntries().executeAsList()
-            
+            val predictions = rustBridge.getCyclePredictions(history)
+
             _loggedDates.value = history
                 .filter { (it.intensity ?: 0) > 0 }
-                .mapNotNull {
-                    try {
-                        LocalDate.parse(it.date)
-                    } catch (_: Exception) {
-                        null
-                    }
-                }.toSet()
-            
-            val predictions = rustBridge.getCyclePredictions(history)
-            
-            _predictedDates.value = predictions.expectedPeriodDays.mapNotNull { rawDate ->
-                try {
-                    // Strip trailing time/timezone data (e.g., 'T00:00:00Z') before parsing
-                    val cleanDate = rawDate.substringBefore("T")
-                    LocalDate.parse(cleanDate)
-                } catch (e: Exception) {
-                    null
-                }
-            }.toSet()
-
-            _fertileDates.value = predictions.fertileWindow.mapNotNull { rawDate ->
-                try {
-                    val cleanDate = rawDate.substringBefore("T")
-                    LocalDate.parse(cleanDate)
-                } catch (e: Exception) {
-                    null
-                }
-            }.toSet()
-            
+                .mapNotNull { parseLocalDateOrNull(it.date, stripTime = false) }
+                .toSet()
+            _predictedDates.value = predictions.expectedPeriodDays
+                .mapNotNull { parseLocalDateOrNull(it, stripTime = true) }
+                .toSet()
+            _fertileDates.value = predictions.fertileWindow
+                .mapNotNull { parseLocalDateOrNull(it, stripTime = true) }
+                .toSet()
             _currentCycleDay.value = predictions.currentDayOfCycle
+            _refreshGeneration.value += 1
+        }
     }
 
     fun analyzeHistory(entries: List<CycleEntry>): CycleAnalysis {
