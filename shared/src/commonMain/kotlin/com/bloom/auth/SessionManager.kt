@@ -8,6 +8,7 @@ import com.bloom.storage.SecureStorageManager
 import com.bloom.sync.SAF_SYNC_TARGET_ID
 import com.bloom.sync.SyncProviderMode
 import com.bloom.sync.SyncRole
+import com.bloom.sync.SyncRoleResolver
 import kotlinx.coroutines.*
 import app.cash.sqldelight.db.SqlDriver
 
@@ -36,6 +37,7 @@ interface SessionStore {
     fun saveSyncRole(role: SyncRole) {}
     fun saveRecoverySecretKey(key: ByteArray) {}
     fun saveRecoverySafUri(uri: String?) {}
+    fun getSyncRole(): SyncRole = SyncRole.NONE
 }
 
 class SessionManager(
@@ -74,6 +76,7 @@ class SessionManager(
             override fun saveSyncRole(role: SyncRole) { storage.saveSyncRole(role) }
             override fun saveRecoverySecretKey(key: ByteArray) { storage.saveRecoverySecretKey(key) }
             override fun saveRecoverySafUri(uri: String?) { storage.saveRecoverySafUri(uri) }
+            override fun getSyncRole() = storage.getSyncRole()
         }
     )
 
@@ -96,7 +99,11 @@ class SessionManager(
 
     fun unlock() {
         sessionStore.setAuthFlowActive(false)
-        val isPartner = !sessionStore.getTargetSyncId().isNullOrEmpty() && sessionStore.getUserId().isNullOrEmpty()
+        val isPartner = SyncRoleResolver.isPartnerMode(
+            role = sessionStore.getSyncRole(),
+            targetSyncId = sessionStore.getTargetSyncId(),
+            userId = sessionStore.getUserId()
+        )
         _state.value = SessionState.Unlocked(isPartner)
     }
 

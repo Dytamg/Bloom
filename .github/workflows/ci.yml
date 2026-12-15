@@ -57,7 +57,7 @@ jobs:
         run: |
           cd rust_core
           cargo test --release
-          cargo clippy --release -- -D warnings
+          cargo clippy --all-targets --release -- -D warnings -D clippy::pedantic
           cargo audit
 
       - name: Run UB Gate Quality Python Check

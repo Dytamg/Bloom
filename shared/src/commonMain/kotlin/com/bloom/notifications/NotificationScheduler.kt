@@ -25,18 +25,31 @@ expect class NotificationScheduler : NotificationScheduling {
 private const val DAY_MS = 24L * 60 * 60 * 1000L
 private val RING_WORD_REGEX = Regex("\\bring\\b", RegexOption.IGNORE_CASE)
 
-fun repeatIntervalMsFor(title: String, body: String): Long {
-    fun has(token: String) = title.contains(token, ignoreCase = true) || body.contains(token, ignoreCase = true)
-
-    return when {
-        has("Every 12 Weeks") || has("injection") || has("shot") -> 84L * DAY_MS
-        has("Every 4 Weeks") -> 28L * DAY_MS
-        has("Every 3 Weeks") || RING_WORD_REGEX.containsMatchIn(title) || RING_WORD_REGEX.containsMatchIn(body) -> 21L * DAY_MS
-        has("Daily") || has("pill") -> DAY_MS
-        has("Weekly") || has("patch") -> 7L * DAY_MS
-        has("Monthly") || has("strings") || has("check-in") -> 30L * DAY_MS
-        else -> 0L
+private data class IntervalRule(
+    val intervalMs: Long,
+    val tokens: List<String> = emptyList(),
+    val regex: Regex? = null
+) {
+    fun matches(title: String, body: String): Boolean {
+        val tokenMatched = tokens.any {
+            title.contains(it, ignoreCase = true) || body.contains(it, ignoreCase = true)
+        }
+        val regexMatched = regex != null && (regex.containsMatchIn(title) || regex.containsMatchIn(body))
+        return tokenMatched || regexMatched
     }
+}
+
+private val INTERVAL_RULES = listOf(
+    IntervalRule(84L * DAY_MS, tokens = listOf("Every 12 Weeks", "injection", "shot")),
+    IntervalRule(28L * DAY_MS, tokens = listOf("Every 4 Weeks")),
+    IntervalRule(21L * DAY_MS, tokens = listOf("Every 3 Weeks"), regex = RING_WORD_REGEX),
+    IntervalRule(DAY_MS, tokens = listOf("Daily", "pill")),
+    IntervalRule(7L * DAY_MS, tokens = listOf("Weekly", "patch")),
+    IntervalRule(30L * DAY_MS, tokens = listOf("Monthly", "strings", "check-in"))
+)
+
+fun repeatIntervalMsFor(title: String, body: String): Long {
+    return INTERVAL_RULES.firstOrNull { it.matches(title, body) }?.intervalMs ?: 0L
 }
 
 fun reminderNotificationId(type: String, frequency: String): Int {

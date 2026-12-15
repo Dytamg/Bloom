@@ -62,15 +62,6 @@ internal fun readBoundedSafStream(input: InputStream, maxBlobBytes: Int): ByteAr
     return output.toByteArray()
 }
 
-internal fun deleteSafUriSafely(rawUri: String?): Boolean {
-    if (!rawUri.isNullOrEmpty()) {
-        runCatching {
-            Uri.parse(rawUri)
-        }
-    }
-    return true
-}
-
 class SafBlobClient(
     private val context: Context,
     private val maxBlobBytes: Int = MAX_SAF_BLOB_BYTES,

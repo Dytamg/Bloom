@@ -82,9 +82,12 @@ actual class DriverFactory(private val context: Context) {
             if (dbFile.exists()) {
                 archiveCorruptedDatabase(dbFile)
             }
-            return openDriverInstance(context, passphrase)
+            val driver = openDriverInstance(context, passphrase)
+            driver.executeQuery(null, "SELECT count(*) FROM sqlite_master;", { it.next(); app.cash.sqldelight.db.QueryResult.Unit }, 0)
+            return driver
         } finally {
             effectiveKey.fill(0)
+            passphrase.fill(0)
         }
     }
 }

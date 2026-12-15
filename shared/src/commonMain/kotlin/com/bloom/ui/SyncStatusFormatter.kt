@@ -28,18 +28,13 @@ internal fun formatSyncWallclock(
     val month = dt.month.name.take(3).lowercase().replaceFirstChar { it.uppercase() }
     val hh = dt.hour.toString().padStart(2, '0')
     val mm = dt.minute.toString().padStart(2, '0')
-    return "$month ${dt.dayOfMonth}, $hh:$mm"
+    return "$month ${dt.day}, $hh:$mm"
 }
 
 internal fun formatSyncStatusLabel(
     timestampMs: Long,
-    syncProviderMode: SyncProviderMode
+    syncProviderMode: SyncProviderMode = SyncProviderMode.SAF_FILE
 ): String {
     val formatted = formatSyncWallclock(timestampMs)
-    val templateKey = if (syncProviderMode == SyncProviderMode.SAF_FILE) {
-        "last_saved_label"
-    } else {
-        "last_synced_label"
-    }
-    return AppStrings.get(templateKey).replace("{0}", formatted)
+    return AppStrings.get("last_saved_label").replace("{0}", formatted)
 }

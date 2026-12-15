@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import app.cash.sqldelight.coroutines.asFlow
 import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.coroutines.mapToOneOrNull
@@ -45,10 +44,10 @@ import com.bloom.db.PregnancyTest
 import com.bloom.notifications.NotificationScheduler
 import com.bloom.notifications.reminderNotificationId
 import com.bloom.sync.PartnerPermissions
+import com.bloom.tracker.CycleTracker
 import com.bloom.ui.components.PregnancyTestDeleteConfirmDialog
 import com.bloom.ui.components.PregnancyTestFormDialog
 import com.bloom.ui.components.PregnancyTestItemCard
-import com.bloom.ui.components.saveOrUpdatePregnancyTest
 import com.bloom.utils.AppStrings
 import kotlinx.datetime.LocalDate
 import kotlin.time.Clock
@@ -70,6 +69,7 @@ fun HealthHubScreen(
     isPartner: Boolean,
     partnerPerms: PartnerPermissions,
     queries: CycleQueries,
+    cycleTracker: CycleTracker,
     notificationScheduler: NotificationScheduler
 ) {
     val tabs = remember(isPartner, partnerPerms) {
@@ -84,31 +84,31 @@ fun HealthHubScreen(
     }
     
     var selectedTab by remember { mutableStateOf(0) }
-    // Ensure selectedTab stays within bounds if tabs change
-    if (tabs.isNotEmpty() && selectedTab >= tabs.size) {
-        selectedTab = 0
+    LaunchedEffect(tabs.size) {
+        if (tabs.isNotEmpty() && selectedTab >= tabs.size) {
+            selectedTab = 0
+        }
     }
+    val safeSelectedTab = if (tabs.isEmpty()) 0 else selectedTab.coerceIn(0, tabs.lastIndex)
     
     val primaryColor = LocalAppColors.current.primary
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (tabs.isNotEmpty()) {
-            TabRow(
-                selectedTabIndex = selectedTab,
+            PrimaryTabRow(
+                selectedTabIndex = safeSelectedTab,
                 containerColor = Color.White,
                 contentColor = primaryColor,
-                indicator = { tabPositions ->
-                    if (selectedTab < tabPositions.size) {
-                        TabRowDefaults.SecondaryIndicator(
-                            Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
-                            color = primaryColor
-                        )
-                    }
+                indicator = {
+                    TabRowDefaults.SecondaryIndicator(
+                        Modifier.tabIndicatorOffset(safeSelectedTab),
+                        color = primaryColor
+                    )
                 }
             ) {
                 tabs.forEachIndexed { index, title ->
                     Tab(
-                        selected = selectedTab == index,
+                        selected = safeSelectedTab == index,
                         onClick = { selectedTab = index },
                         text = { Text(title, fontWeight = FontWeight.Bold) },
                         selectedContentColor = primaryColor,
@@ -127,7 +127,7 @@ fun HealthHubScreen(
                 )
             } else {
                 AnimatedContent(
-                    targetState = selectedTab,
+                    targetState = safeSelectedTab,
                     transitionSpec = { bloomStepTransition(initialState, targetState) },
                     label = "HealthHubTabSlideTransition",
                     modifier = Modifier.fillMaxSize()
@@ -138,7 +138,9 @@ fun HealthHubScreen(
                                 currentMethod = currentMethod,
                                 onMethodSelected = onMethodSelected,
                                 isPartner = isPartner,
+                                partnerPerms = partnerPerms,
                                 queries = queries,
+                                cycleTracker = cycleTracker,
                                 notificationScheduler = notificationScheduler,
                                 primaryColor = primaryColor
                             )
@@ -146,7 +148,9 @@ fun HealthHubScreen(
                         "Pregnancy Tests" -> {
                             PregnancyTestTab(
                                 isPartner = isPartner,
+                                partnerPerms = partnerPerms,
                                 queries = queries,
+                                cycleTracker = cycleTracker,
                                 notificationScheduler = notificationScheduler,
                                 primaryColor = primaryColor
                             )
@@ -191,7 +195,9 @@ fun BirthControlTab(
     currentMethod: String?,
     onMethodSelected: (String) -> Unit,
     isPartner: Boolean,
+    partnerPerms: PartnerPermissions,
     queries: com.bloom.db.CycleQueries,
+    cycleTracker: CycleTracker,
     notificationScheduler: com.bloom.notifications.NotificationScheduler,
     primaryColor: Color
 ) {
@@ -214,6 +220,7 @@ fun BirthControlTab(
         it.isNotBlank() && !it.equals("None", ignoreCase = true)
     } ?: activeBc?.type
     val activeReminderTime = activeBc?.reminderTime?.takeIf { it.isNotBlank() }
+    val showReminders = !isPartner || partnerPerms.shareReminders
 
     Box(modifier = Modifier.fillMaxSize().background(backgroundColor)) {
         Column(modifier = Modifier.fillMaxSize().padding(20.dp).verticalScroll(rememberScrollState())) {
@@ -236,7 +243,7 @@ fun BirthControlTab(
                             )
                         }
                         Text(effectiveMethod, style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold))
-                        if (activeReminderTime != null) {
+                        if (activeReminderTime != null && showReminders) {
                             Spacer(Modifier.height(8.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.Schedule, contentDescription = null, tint = primaryColor, modifier = Modifier.size(16.dp))
@@ -322,13 +329,18 @@ fun BirthControlTab(
             if (effectiveMethod != null && !isPartner) {
                 ReminderSection(
                     currentMethod = effectiveMethod,
-                    queries = queries,
+                    activeReminderTime = activeReminderTime,
+                    cycleTracker = cycleTracker,
                     notificationScheduler = notificationScheduler,
                     primaryColor = primaryColor
                 )
             }
-            val savedBcReminders = bcReminders.filter {
-                !it.type.replace(" ", "").equals("PregnancyTest", ignoreCase = true)
+            val savedBcReminders = if (!showReminders) {
+                emptyList()
+            } else {
+                bcReminders.filter {
+                    !it.type.replace(" ", "").equals("PregnancyTest", ignoreCase = true)
+                }
             }
             if (savedBcReminders.isNotEmpty()) {
                 Card(
@@ -361,7 +373,7 @@ fun BirthControlTab(
                                 }
                                 if (!isPartner) {
                                     IconButton(onClick = {
-                                        queries.deleteReminder(reminder.id)
+                                        cycleTracker.deleteReminder(reminder.id)
                                         notificationScheduler.cancelNotification(
                                             reminderNotificationId(reminder.type, reminder.frequency)
                                         )
@@ -831,7 +843,8 @@ fun ContraceptiveMethodRing(
 @Composable
 fun ReminderSection(
     currentMethod: String,
-    queries: com.bloom.db.CycleQueries,
+    activeReminderTime: String?,
+    cycleTracker: CycleTracker,
     notificationScheduler: com.bloom.notifications.NotificationScheduler,
     primaryColor: Color
 ) {
@@ -913,8 +926,8 @@ fun ReminderSection(
         exit = bloomOverlayExit()
     ) {
         var showTimePicker by remember { mutableStateOf(false) }
-        var selectedTimeStr by remember(currentMethod) {
-            mutableStateOf(queries.getBirthControl().executeAsOneOrNull()?.reminderTime ?: "09:00")
+        var selectedTimeStr by remember(currentMethod, activeReminderTime) {
+            mutableStateOf(activeReminderTime ?: "09:00")
         }
         var showDatePicker by remember { mutableStateOf(false) }
         var selectedDate by remember { mutableStateOf(Clock.System.todayIn(TimeZone.currentSystemDefault())) }
@@ -1036,11 +1049,11 @@ fun ReminderSection(
                         return (LocalDateTime(date, targetTime).toInstant(tz).toEpochMilliseconds() - now.toEpochMilliseconds()).coerceAtLeast(1000L)
                     }
 
-                    queries.setBirthControlWithReminder(currentMethod, selectedTimeStr, true)
+                    cycleTracker.saveBirthControl(currentMethod, selectedTimeStr, true)
 
                     when {
                         isPill -> {
-                            queries.insertReminder("Pill", "Daily", selectedTimeStr, dateStr, true)
+                            cycleTracker.saveReminder("Pill", "Daily", selectedTimeStr, true, dateStr)
                             notificationScheduler.scheduleNotification(reminderNotificationId("Pill", "Daily"), "Bloom", "💊 Time for your pill", recurringDelay)
                         }
                         isHormonalIUD -> {
@@ -1051,8 +1064,8 @@ fun ReminderSection(
                             }
                             val nextDate = selectedDate.plus(iudYears, DateTimeUnit.YEAR)
                             val replacementType = "Hormonal IUD Replacement ($iudYears Years)"
-                            queries.insertReminder(replacementType, "Once", selectedTimeStr, nextDate.toString(), true)
-                            queries.insertReminder("IUD String Check", "Monthly", selectedTimeStr, dateStr, true)
+                            cycleTracker.saveReminder(replacementType, "Once", selectedTimeStr, true, nextDate.toString())
+                            cycleTracker.saveReminder("IUD String Check", "Monthly", selectedTimeStr, true, dateStr)
                             notificationScheduler.scheduleNotification(reminderNotificationId("IUD String Check", "Monthly"), "Bloom", "🌸 Check your strings", recurringDelay)
                             notificationScheduler.scheduleNotification(reminderNotificationId(replacementType, "Once"), "Bloom", "🌸 Time for Hormonal IUD replacement ($iudYears Years)", delayFor(nextDate))
                         }
@@ -1065,28 +1078,28 @@ fun ReminderSection(
                             }
                             val nextDate = selectedDate.plus(iudYears, DateTimeUnit.YEAR)
                             val replacementType = "Copper IUD Replacement ($iudYears Years)"
-                            queries.insertReminder(replacementType, "Once", selectedTimeStr, nextDate.toString(), true)
-                            queries.insertReminder("IUD String Check", "Monthly", selectedTimeStr, dateStr, true)
+                            cycleTracker.saveReminder(replacementType, "Once", selectedTimeStr, true, nextDate.toString())
+                            cycleTracker.saveReminder("IUD String Check", "Monthly", selectedTimeStr, true, dateStr)
                             notificationScheduler.scheduleNotification(reminderNotificationId("IUD String Check", "Monthly"), "Bloom", "🌸 Check your strings", recurringDelay)
                             notificationScheduler.scheduleNotification(reminderNotificationId(replacementType, "Once"), "Bloom", "🌸 Time for Copper IUD replacement ($iudYears Years)", delayFor(nextDate))
                         }
                         isImplant -> {
                             val nextDate = selectedDate.plus(3, DateTimeUnit.YEAR)
-                            queries.insertReminder("Arm Implant Replacement", "Once", selectedTimeStr, nextDate.toString(), true)
+                            cycleTracker.saveReminder("Arm Implant Replacement", "Once", selectedTimeStr, true, nextDate.toString())
                             notificationScheduler.scheduleNotification(reminderNotificationId("Arm Implant Replacement", "Once"), "Bloom", "🌸 Time for implant replacement", delayFor(nextDate))
                         }
                         isPatch -> {
-                            queries.insertReminder("Contraceptive Patch", "Weekly (3 on, 1 off)", selectedTimeStr, dateStr, true)
+                            cycleTracker.saveReminder("Contraceptive Patch", "Weekly (3 on, 1 off)", selectedTimeStr, true, dateStr)
                             notificationScheduler.scheduleNotification(reminderNotificationId("Contraceptive Patch", "Weekly (3 on, 1 off)"), "Bloom", "🌸 Time to change your patch", recurringDelay)
                         }
                         isRing -> {
-                            queries.insertReminder("Vaginal Ring (Remove)", "Every 3 Weeks", selectedTimeStr, selectedDate.plus(21, DateTimeUnit.DAY).toString(), true)
-                            queries.insertReminder("Vaginal Ring (Insert)", "Every 4 Weeks", selectedTimeStr, selectedDate.plus(28, DateTimeUnit.DAY).toString(), true)
+                            cycleTracker.saveReminder("Vaginal Ring (Remove)", "Every 3 Weeks", selectedTimeStr, true, selectedDate.plus(21, DateTimeUnit.DAY).toString())
+                            cycleTracker.saveReminder("Vaginal Ring (Insert)", "Every 4 Weeks", selectedTimeStr, true, selectedDate.plus(28, DateTimeUnit.DAY).toString())
                             notificationScheduler.scheduleNotification(reminderNotificationId("Vaginal Ring (Remove)", "Every 3 Weeks"), "Bloom", "🌸 Time to change your ring", delayFor(selectedDate.plus(21, DateTimeUnit.DAY)))
                         }
                         isInjection -> {
                             val nextDate = selectedDate.plus(84, DateTimeUnit.DAY)
-                            queries.insertReminder("Contraceptive Injection", "Every 12 Weeks", selectedTimeStr, nextDate.toString(), true)
+                            cycleTracker.saveReminder("Contraceptive Injection", "Every 12 Weeks", selectedTimeStr, true, nextDate.toString())
                             notificationScheduler.scheduleNotification(reminderNotificationId("Contraceptive Injection", "Every 12 Weeks"), "Bloom", "🌸 Time for your next shot", delayFor(nextDate))
                         }
                     }
@@ -1106,7 +1119,9 @@ fun ReminderSection(
 @Composable
 fun PregnancyTestTab(
     isPartner: Boolean,
+    partnerPerms: PartnerPermissions,
     queries: com.bloom.db.CycleQueries,
+    cycleTracker: CycleTracker,
     notificationScheduler: com.bloom.notifications.NotificationScheduler,
     primaryColor: Color
 ) {
@@ -1117,12 +1132,16 @@ fun PregnancyTestTab(
 
     val tests by remember(queries) {
         queries.selectAllPregnancyTests().asFlow().mapToList(Dispatchers.IO)
-    }.collectAsState(initial = queries.selectAllPregnancyTests().executeAsList())
+    }.collectAsState(initial = emptyList())
     val allReminders by remember(queries) {
         queries.selectAllReminders().asFlow().mapToList(Dispatchers.IO)
     }.collectAsState(initial = emptyList())
-    val ptReminders = remember(allReminders) {
-        allReminders.filter { it.type.replace(" ", "").equals("PregnancyTest", ignoreCase = true) }
+    val ptReminders = remember(allReminders, isPartner, partnerPerms.shareReminders) {
+        if (isPartner && !partnerPerms.shareReminders) {
+            emptyList()
+        } else {
+            allReminders.filter { it.type.replace(" ", "").equals("PregnancyTest", ignoreCase = true) }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
@@ -1179,7 +1198,7 @@ fun PregnancyTestTab(
                             }
                             if (!isPartner) {
                                 IconButton(onClick = {
-                                    queries.deleteReminder(reminder.id)
+                                    cycleTracker.deleteReminder(reminder.id)
                                     notificationScheduler.cancelNotification(
                                         reminderNotificationId(reminder.type, reminder.frequency)
                                     )
@@ -1228,7 +1247,12 @@ fun PregnancyTestTab(
                 editingTest = null
             },
             onSave = { newDate, newResult ->
-                saveOrUpdatePregnancyTest(queries, editingTest, newDate, newResult)
+                cycleTracker.savePregnancyTest(
+                    date = newDate,
+                    result = newResult,
+                    notes = null,
+                    existingDate = editingTest?.date
+                )
                 showFormDialog = false
                 editingTest = null
             }
@@ -1241,7 +1265,7 @@ fun PregnancyTestTab(
             strings = AppStrings,
             onDismiss = { deletingTest = null },
             onConfirmDelete = {
-                queries.deletePregnancyTest(target.id)
+                cycleTracker.deletePregnancyTest(target.date)
                 deletingTest = null
             }
         )
@@ -1350,7 +1374,7 @@ fun PregnancyTestTab(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    queries.insertReminder("Pregnancy Test", "Monthly", selectedTimeStr, selectedDate.toString(), true)
+                    cycleTracker.saveReminder("Pregnancy Test", "Monthly", selectedTimeStr, true, selectedDate.toString())
                     
                     val tz = TimeZone.currentSystemDefault()
                     val now = Clock.System.now()

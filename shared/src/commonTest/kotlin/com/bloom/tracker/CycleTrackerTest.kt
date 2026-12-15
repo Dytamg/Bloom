@@ -445,4 +445,53 @@ class CycleTrackerTest {
             assertEquals(20, irrTracker.fertileDates.value.size)
         }
     }
+
+    @Test
+    fun testHealthHubCrudMethodsAndReadOnlyGuard() {
+        runBlocking {
+            val db = createInMemoryDb()
+            var readOnly = false
+            val tracker = CycleTracker(RustBridge(), db.cycleQueries, this) { readOnly }
+
+            tracker.saveBirthControl("Combined Oral Pill", "08:30", true)
+            awaitCondition { db.cycleQueries.getBirthControl().executeAsOneOrNull()?.type == "Combined Oral Pill" }
+            assertEquals("08:30", db.cycleQueries.getBirthControl().executeAsOneOrNull()?.reminderTime)
+
+            tracker.saveReminder("Pill", "Daily", "08:30", true, "2026-12-14")
+            awaitCondition { db.cycleQueries.selectAllReminders().executeAsList().size == 1 }
+            val reminderId = db.cycleQueries.selectAllReminders().executeAsList().first().id
+
+            tracker.toggleReminderActive(reminderId, false)
+            awaitCondition { db.cycleQueries.selectAllReminders().executeAsList().first().isActive == false }
+
+            tracker.savePregnancyTest("2026-12-01", "Negative", notes = null)
+            awaitCondition { db.cycleQueries.selectAllPregnancyTests().executeAsList().size == 1 }
+
+            tracker.savePregnancyTest("2026-12-02", "Positive", notes = null, existingDate = "2026-12-01")
+            awaitCondition {
+                val tests = db.cycleQueries.selectAllPregnancyTests().executeAsList()
+                tests.size == 1 && tests[0].date == "2026-12-02" && tests[0].result == "Positive"
+            }
+
+            // Read-only mode must block all mutations
+            readOnly = true
+            tracker.deleteBirthControl()
+            tracker.deleteReminder(reminderId)
+            tracker.deletePregnancyTest("2026-12-02")
+            delay(150)
+            assertNotNull(db.cycleQueries.getBirthControl().executeAsOneOrNull())
+            assertEquals(1, db.cycleQueries.selectAllReminders().executeAsList().size)
+            assertEquals(1, db.cycleQueries.selectAllPregnancyTests().executeAsList().size)
+
+            readOnly = false
+            tracker.deleteBirthControl()
+            tracker.deleteReminder(reminderId)
+            tracker.deletePregnancyTest("2026-12-02")
+            awaitCondition {
+                db.cycleQueries.getBirthControl().executeAsOneOrNull() == null &&
+                    db.cycleQueries.selectAllReminders().executeAsList().isEmpty() &&
+                    db.cycleQueries.selectAllPregnancyTests().executeAsList().isEmpty()
+            }
+        }
+    }
 }

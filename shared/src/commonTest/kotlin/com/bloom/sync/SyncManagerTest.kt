@@ -963,6 +963,8 @@ class SyncManagerTest {
         assertFalse(defaultPerms.shareBirthControl)
         assertFalse(defaultPerms.sharePregnancyTests)
         assertFalse(defaultPerms.shareSexualActivity)
+        assertFalse(defaultPerms.shareNotes)
+        assertFalse(defaultPerms.shareReminders)
         assertEquals(0, defaultPerms.toBitmask())
 
         // Bitmask round-trip across all flags
@@ -972,7 +974,9 @@ class SyncManagerTest {
             shareSymptomsMoods = true,
             shareBirthControl = true,
             sharePregnancyTests = true,
-            shareSexualActivity = false
+            shareSexualActivity = false,
+            shareNotes = true,
+            shareReminders = true
         )
         val roundTripped = PartnerPermissions.fromBitmask(customPerms.toBitmask())
         assertEquals(customPerms, roundTripped)
@@ -999,6 +1003,8 @@ class SyncManagerTest {
         assertTrue(decodedLegacy.permissions!!.shareCyclePhase)
         assertTrue(decodedLegacy.permissions!!.sharePregnancyTests)
         assertFalse(decodedLegacy.permissions!!.shareBirthControl)
+        assertFalse(decodedLegacy.permissions!!.shareNotes)
+        assertFalse(decodedLegacy.permissions!!.shareReminders)
     }
 
     @Test
@@ -1324,7 +1330,8 @@ class SyncManagerTest {
                     shareSymptomsMoods = true,
                     shareBirthControl = true,
                     sharePregnancyTests = true,
-                    shareSexualActivity = false
+                    shareSexualActivity = false,
+                    shareReminders = true
                 )
                 ownerCrypto.savePartnerPermissions(ownerPerms)
                 ownerQueries.insertEntry("2024-03-01", 4, "Day 1 flow", "Protected", 3, "Cramps")
@@ -1358,6 +1365,7 @@ class SyncManagerTest {
 
                 val pullOutcome = partnerSync.executeBackgroundPull()
                 assertEquals(SyncManager.PullOutcome.Success, pullOutcome)
+                assertFalse(partnerSync.partnerRevoked.value)
 
                 val partnerEntries = partnerDb.cycleQueries.selectAllEntries().executeAsList().sortedBy { it.date }
                 assertEquals(2, partnerEntries.size)
@@ -1397,6 +1405,7 @@ class SyncManagerTest {
                 assertNull(partnerStorage.getSafFileUri())
                 assertEquals("Partner access was revoked. Connect with a new Sync Code.", partnerSync.syncWarning.value)
                 assertFalse(partnerSync.syncAuthRequired.value)
+                assertTrue(partnerSync.partnerRevoked.value)
                 assertTrue(partnerScheduler.cancelPartnerPullCount >= 1)
             } finally {
                 ownerScope.cancel()
@@ -1888,6 +1897,7 @@ class SyncManagerTest {
                 // 3. Partner pulls coalesced blob and receives all 3 entries
                 val pullOutcome = partnerSync.executeBackgroundPull()
                 assertEquals(SyncManager.PullOutcome.Success, pullOutcome)
+                assertFalse(partnerSync.partnerRevoked.value)
                 val syncedEntries = partnerDb.cycleQueries.selectAllEntries().executeAsList().sortedBy { it.date }
                 assertEquals(3, syncedEntries.size)
                 assertEquals("2024-05-01", syncedEntries[0].date)
@@ -2921,8 +2931,17 @@ class SyncManagerTest {
                 assertEquals(SyncManager.PullOutcome.Success, partnerSync.executeBackgroundPull())
                 assertEquals(updatedPerms, partnerCrypto.getPartnerPermissions())
                 val partnerEntry = partnerDb.cycleQueries.selectAllEntries().executeAsOne()
-                assertEquals("Private symptom note", partnerEntry.notes)
+                assertNull(partnerEntry.notes)
                 assertEquals("Cramps", partnerEntry.symptoms)
+
+                delay(5)
+                val permsWithNotes = updatedPerms.copy(shareNotes = true)
+                ownerSync.onPartnerPermissionsUpdated(permsWithNotes)
+                assertEquals(SyncManager.PullOutcome.Success, partnerSync.executeBackgroundPull())
+                assertEquals(permsWithNotes, partnerCrypto.getPartnerPermissions())
+                val partnerEntryWithNotes = partnerDb.cycleQueries.selectAllEntries().executeAsOne()
+                assertEquals("Private symptom note", partnerEntryWithNotes.notes)
+                assertEquals("Cramps", partnerEntryWithNotes.symptoms)
             } finally {
                 scope.cancel()
             }

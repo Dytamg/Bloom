@@ -335,6 +335,8 @@ fun MainDashboard(
         val reminders = remember(allReminders, isPartnerView, effectivePartnerPerms) {
             if (!isPartnerView) {
                 allReminders
+            } else if (!effectivePartnerPerms.shareReminders) {
+                emptyList()
             } else {
                 allReminders.filter { rm ->
                     if (rm.type.equals("Pregnancy Test", ignoreCase = true)) {
@@ -371,7 +373,7 @@ fun MainDashboard(
                         }
                         if (!isPartnerView) {
                             IconButton(onClick = {
-                                queries.deleteReminder(reminder.id)
+                                cycleTracker.deleteReminder(reminder.id)
                                 notificationScheduler?.cancelNotification(
                                     com.bloom.notifications.reminderNotificationId(reminder.type, reminder.frequency)
                                 )

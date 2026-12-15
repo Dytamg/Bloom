@@ -402,14 +402,14 @@ fun CalendarScreen(
         }
 
         val zeroFlowDates = remember(entries, isPartner, partnerPerms) {
-            if (isPartner && (partnerPerms?.shareSymptomsMoods != true)) {
+            if (isPartner && partnerPerms?.shareSymptomsMoods != true && partnerPerms?.shareNotes != true) {
                 emptySet()
             } else {
                 entries.filter { entry ->
                     (entry.intensity ?: 0) == 0 && (
-                        !entry.symptoms.isNullOrBlank() ||
-                        !entry.notes.isNullOrBlank() ||
-                        (entry.painLevel ?: 0) > 0
+                        ((!isPartner || partnerPerms?.shareSymptomsMoods == true) &&
+                            (!entry.symptoms.isNullOrBlank() || (entry.painLevel ?: 0) > 0)) ||
+                        ((!isPartner || partnerPerms?.shareNotes == true) && !entry.notes.isNullOrBlank())
                     )
                 }.mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }.toSet()
             }
@@ -447,7 +447,10 @@ fun CalendarScreen(
         }
         val dayLevelSharedEntries = remember(entries, isPartner, partnerPerms, visiblePregnancyTests) {
             if (isPartner && partnerPerms?.shareCyclePhase != true &&
-                (partnerPerms?.shareSymptomsMoods == true || partnerPerms?.shareSexualActivity == true || partnerPerms?.sharePregnancyTests == true)
+                (partnerPerms?.shareSymptomsMoods == true ||
+                    partnerPerms?.shareNotes == true ||
+                    partnerPerms?.shareSexualActivity == true ||
+                    partnerPerms?.sharePregnancyTests == true)
             ) {
                 entries.filter { hasPermittedPartnerContent(it, partnerPerms, visiblePregnancyTests) }
                     .sortedByDescending { it.date }
@@ -759,14 +762,14 @@ private fun hasPermittedPartnerContent(
 ): Boolean {
     if (perms == null) return false
     val hasPeriod = perms.shareCyclePhase && (entry.intensity ?: 0) > 0
-    val hasSymptomsOrNotes = perms.shareSymptomsMoods && (
-        !entry.notes.isNullOrBlank() ||
+    val hasSymptoms = perms.shareSymptomsMoods && (
         !entry.symptoms.isNullOrBlank() ||
         (entry.painLevel ?: 0) > 0
     )
+    val hasNotes = perms.shareNotes && !entry.notes.isNullOrBlank()
     val hasSexual = perms.shareSexualActivity && !entry.sexualRelations.isNullOrBlank()
     val hasPregnancyTest = perms.sharePregnancyTests && pregnancyTests.any { it.date == entry.date }
-    return hasPeriod || hasSymptomsOrNotes || hasSexual || hasPregnancyTest
+    return hasPeriod || hasSymptoms || hasNotes || hasSexual || hasPregnancyTest
 }
 
 data class PeriodGroup(
@@ -905,7 +908,8 @@ fun HistoryGroupItem(
     val periodColor = LocalAppColors.current.primary
     val showPeriodDates = !isPartner || (partnerPerms?.shareCyclePhase == true)
     val showIntensity = !isPartner || (partnerPerms?.shareFlowIntensity == true)
-    val showNotes = !isPartner || (partnerPerms?.shareSymptomsMoods == true)
+    val showSymptoms = !isPartner || (partnerPerms?.shareSymptomsMoods == true)
+    val showNotes = !isPartner || (partnerPerms?.shareNotes == true)
     val showSexual = !isPartner || (partnerPerms?.shareSexualActivity == true)
     var expanded by remember { mutableStateOf(false) }
     val hasMultipleDays = group.dailyEntries.size > 1
@@ -958,13 +962,13 @@ fun HistoryGroupItem(
                         else -> ""
                     }
                     val painVal = group.maxPainLevel
-                    val painPart = if (showNotes && painVal != null) "Pain: ${if (painVal == 0) "0/10 (No pain)" else "$painVal/10"}" else ""
+                    val painPart = if (showSymptoms && painVal != null) "Pain: ${if (painVal == 0) "0/10 (No pain)" else "$painVal/10"}" else ""
                     val sexualValues = if (showSexual) {
                         group.dailyEntries.mapNotNull { it.sexualRelations?.takeIf { s -> s.isNotBlank() }?.replaceFirstChar { c -> c.uppercase() } }.distinct()
                     } else emptyList()
                     val relPart = if (sexualValues.isNotEmpty()) "Activity: ${sexualValues.joinToString(", ")}" else ""
                     val topRow = listOf(intensityPart, painPart, relPart).filter { it.isNotBlank() }.joinToString(" | ")
-                    val sympPart = if (showNotes && group.symptoms.isNotEmpty()) "Symptoms: ${group.symptoms.joinToString(", ")}" else ""
+                    val sympPart = if (showSymptoms && group.symptoms.isNotEmpty()) "Symptoms: ${group.symptoms.joinToString(", ")}" else ""
                     val notesPart = if (showNotes && group.notes.isNotBlank()) group.notes else ""
                     val fullNotes = listOf(topRow, sympPart, notesPart).filter { it.isNotBlank() }.joinToString("\n")
                     if (fullNotes.isNotBlank()) {
@@ -1031,11 +1035,11 @@ fun HistoryGroupItem(
                                     else -> ""
                                 }
                                 val pVal = dayEntry.painLevel
-                                val painStr = if (showNotes && pVal != null) "Pain: ${if (pVal == 0) "0/10 (No pain)" else "$pVal/10"}" else ""
+                                val painStr = if (showSymptoms && pVal != null) "Pain: ${if (pVal == 0) "0/10 (No pain)" else "$pVal/10"}" else ""
                                 val relStr = if (showSexual && !dayEntry.sexualRelations.isNullOrBlank()) {
                                     "Activity: ${dayEntry.sexualRelations.replaceFirstChar { it.uppercase() }}"
                                 } else ""
-                                val sympStr = if (showNotes && !dayEntry.symptoms.isNullOrBlank()) "Symptoms: ${dayEntry.symptoms?.replace(",", ", ")}" else ""
+                                val sympStr = if (showSymptoms && !dayEntry.symptoms.isNullOrBlank()) "Symptoms: ${dayEntry.symptoms?.replace(",", ", ")}" else ""
                                 
                                 val subDetails = listOf(intStr, painStr, relStr, sympStr).filter { it.isNotBlank() }.joinToString(" | ")
                                 if (subDetails.isNotBlank()) {
@@ -1062,7 +1066,8 @@ fun HistoryItem(entry: CycleEntry, isPartner: Boolean = false, partnerPerms: Par
     val periodColor = LocalAppColors.current.primary
     val showPeriodDates = !isPartner || (partnerPerms?.shareCyclePhase == true)
     val showIntensity = !isPartner || (partnerPerms?.shareFlowIntensity == true)
-    val showNotes = !isPartner || (partnerPerms?.shareSymptomsMoods == true)
+    val showSymptoms = !isPartner || (partnerPerms?.shareSymptomsMoods == true)
+    val showNotes = !isPartner || (partnerPerms?.shareNotes == true)
     val showSexual = !isPartner || (partnerPerms?.shareSexualActivity == true)
     val isZeroFlow = (entry.intensity ?: 0) == 0
     val isPeriodEntry = showPeriodDates && !isZeroFlow
@@ -1099,7 +1104,7 @@ fun HistoryItem(entry: CycleEntry, isPartner: Boolean = false, partnerPerms: Par
                 Text(dateText, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
                 
                 val notesStr = if (showNotes) (entry.notes ?: "") else ""
-                val sympStr = if (showNotes && !entry.symptoms.isNullOrBlank()) "Symptoms: ${entry.symptoms?.replace(",", ", ")}" else ""
+                val sympStr = if (showSymptoms && !entry.symptoms.isNullOrBlank()) "Symptoms: ${entry.symptoms?.replace(",", ", ")}" else ""
                 val rel = if (showSexual) entry.sexualRelations else null
                 val intVal = entry.intensity ?: 0
                 val intensityPart = when {
@@ -1109,7 +1114,7 @@ fun HistoryItem(entry: CycleEntry, isPartner: Boolean = false, partnerPerms: Par
                     else -> ""
                 }
                 val painVal = entry.painLevel
-                val painPart = if (showNotes && painVal != null) "Pain: ${if (painVal == 0) "0/10 (No pain)" else "$painVal/10"}" else ""
+                val painPart = if (showSymptoms && painVal != null) "Pain: ${if (painVal == 0) "0/10 (No pain)" else "$painVal/10"}" else ""
                 val relPart = if (!rel.isNullOrBlank()) "Activity: ${rel.replaceFirstChar { it.uppercase() }}" else ""
                 
                 val topRow = listOf(intensityPart, painPart, relPart).filter { it.isNotBlank() }.joinToString(" | ")

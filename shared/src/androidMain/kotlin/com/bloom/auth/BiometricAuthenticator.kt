@@ -105,6 +105,10 @@ actual fun BiometricPromptEffect(
             }
 
             val cipher = createBiometricCryptoObject()
+            if (cipher == null) {
+                onError("Biometric cryptography unavailable. Please use PIN.")
+                return@LaunchedEffect
+            }
             val executor = ContextCompat.getMainExecutor(context)
             val biometricPrompt = BiometricPrompt(
                 activity,
@@ -113,12 +117,7 @@ actual fun BiometricPromptEffect(
             )
 
             val promptInfo = buildPromptInfo(title, subtitle)
-
-            if (cipher != null) {
-                biometricPrompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
-            } else {
-                biometricPrompt.authenticate(promptInfo)
-            }
+            biometricPrompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
         }
     }
 }

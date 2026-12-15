@@ -36,11 +36,35 @@ private fun getTableColumns(driver: SqlDriver, tableName: String): Set<String> {
     ).value
 }
 
-private fun migrateV1ToV2Idempotently(driver: SqlDriver) {
-    if (!tableExists(driver, "CycleEntry")) {
-        BloomDatabase.Schema.create(driver)
+private fun executeInSqliteTransaction(driver: SqlDriver, block: () -> Unit) {
+    val startedTransaction = try {
+        driver.execute(null, "BEGIN TRANSACTION;", 0)
+        true
+    } catch (_: Exception) {
+        false
+    }
+    if (startedTransaction) {
+        try {
+            block()
+            driver.execute(null, "COMMIT;", 0)
+        } catch (e: Exception) {
+            runCatching { driver.execute(null, "ROLLBACK;", 0) }
+            throw e
+        }
         return
     }
+    driver.execute(null, "SAVEPOINT bloom_v1_v2_migration;", 0)
+    try {
+        block()
+        driver.execute(null, "RELEASE SAVEPOINT bloom_v1_v2_migration;", 0)
+    } catch (e: Exception) {
+        runCatching { driver.execute(null, "ROLLBACK TO SAVEPOINT bloom_v1_v2_migration;", 0) }
+        runCatching { driver.execute(null, "RELEASE SAVEPOINT bloom_v1_v2_migration;", 0) }
+        throw e
+    }
+}
+
+private fun applyV1ToV2Ddl(driver: SqlDriver) {
     val columns = getTableColumns(driver, "CycleEntry")
     if ("painLevel" !in columns) {
         driver.execute(null, "ALTER TABLE CycleEntry ADD COLUMN painLevel INTEGER;", 0)
@@ -63,6 +87,16 @@ private fun migrateV1ToV2Idempotently(driver: SqlDriver) {
         "CREATE TABLE IF NOT EXISTS Reminder (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, frequency TEXT NOT NULL, timeOfDay TEXT, nextDate TEXT, isActive INTEGER DEFAULT 1);",
         0
     )
+}
+
+private fun migrateV1ToV2Idempotently(driver: SqlDriver) {
+    if (!tableExists(driver, "CycleEntry")) {
+        BloomDatabase.Schema.create(driver)
+        return
+    }
+    executeInSqliteTransaction(driver) {
+        applyV1ToV2Ddl(driver)
+    }
 }
 
 internal object SafeMigrationSchema : SqlSchema<QueryResult.Value<Unit>> {

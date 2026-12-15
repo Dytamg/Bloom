@@ -2,25 +2,24 @@
 
 package com.bloom.sync
 
+import app.cash.sqldelight.coroutines.asFlow
+import app.cash.sqldelight.coroutines.mapToList
+import app.cash.sqldelight.coroutines.mapToOneOrNull
 import com.bloom.db.BloomDatabase
 import com.bloom.ffi.RustBridge
 import com.bloom.storage.SecureStorageManager
 import com.bloom.tracker.CycleTracker
+import com.bloom.utils.AppJson
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import kotlin.time.Clock
-import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.TimeSource
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
-import kotlinx.datetime.LocalDate
-import com.bloom.utils.AppJson
-import app.cash.sqldelight.coroutines.asFlow
-import app.cash.sqldelight.coroutines.mapToList
-import app.cash.sqldelight.coroutines.mapToOneOrNull
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 
 interface SyncUploadStateStore {
     fun hasPendingSyncUpload(): Boolean
@@ -150,7 +149,9 @@ class SyncManager(
     private val cycleTracker: CycleTracker? = null,
     private val backgroundSyncScheduler: SyncUploadScheduler? = null,
     private val changeDebounceMs: Long = 1_000L,
-    private val recoveryBlobClient: SyncBlobClient? = null
+    private val recoveryBlobClient: SyncBlobClient? = null,
+    private val startObservers: Boolean = true,
+    private val onPartnerRevoked: (() -> Unit)? = null
 ) {
     constructor(
         database: BloomDatabase,
@@ -161,7 +162,9 @@ class SyncManager(
         cycleTracker: CycleTracker? = null,
         backgroundSyncScheduler: SyncUploadScheduler? = null,
         changeDebounceMs: Long = 1_000L,
-        recoveryBlobClient: SyncBlobClient? = null
+        recoveryBlobClient: SyncBlobClient? = null,
+        startObservers: Boolean = true,
+        onPartnerRevoked: (() -> Unit)? = null
     ) : this(
         database = database,
         rustBridge = RustSyncCryptoBridge(rustBridge),
@@ -171,8 +174,11 @@ class SyncManager(
         cycleTracker = cycleTracker,
         backgroundSyncScheduler = backgroundSyncScheduler,
         changeDebounceMs = changeDebounceMs,
-        recoveryBlobClient = recoveryBlobClient
+        recoveryBlobClient = recoveryBlobClient,
+        startObservers = startObservers,
+        onPartnerRevoked = onPartnerRevoked
     )
+
     sealed interface UploadOutcome {
         data class Success(val fileId: String) : UploadOutcome
         data object NoOp : UploadOutcome
@@ -207,7 +213,7 @@ class SyncManager(
     private val _syncWarning = MutableStateFlow<String?>(null)
     val syncWarning: StateFlow<String?> = _syncWarning.asStateFlow()
 
-    private val _syncAuthRequired = MutableStateFlow<Boolean>(false)
+    private val _syncAuthRequired = MutableStateFlow(false)
     val syncAuthRequired: StateFlow<Boolean> = _syncAuthRequired.asStateFlow()
 
     private val _lastSuccessfulSyncWallclock = MutableStateFlow(storage.getLastSuccessfulSyncWallclock())
@@ -215,6 +221,9 @@ class SyncManager(
 
     private val _safAccessLost = MutableStateFlow(false)
     val safAccessLost: StateFlow<Boolean> = _safAccessLost.asStateFlow()
+
+    private val _partnerRevoked = MutableStateFlow(false)
+    val partnerRevoked: StateFlow<Boolean> = _partnerRevoked.asStateFlow()
 
     private val _lastUploadDurationMs = MutableStateFlow<Long?>(null)
     val lastUploadDurationMs: StateFlow<Long?> = _lastUploadDurationMs.asStateFlow()
@@ -232,36 +241,14 @@ class SyncManager(
         _lastSuccessfulSyncWallclock.value = timestampMs
     }
 
-    private fun isOwnerMode(): Boolean {
-        return when (storage.getSyncRole()) {
-            SyncRole.OWNER -> true
-            SyncRole.PARTNER -> false
-            SyncRole.NONE -> storage.getTargetSyncId().isNullOrEmpty() &&
-                (!storage.getUserId().isNullOrEmpty() ||
-                    !storage.getSafFileUri().isNullOrBlank() ||
-                    !storage.getRecoverySafUri().isNullOrBlank())
-        }
-    }
-
-    private fun isValidCalendarDate(dateStr: String, regex: Regex): Boolean {
-        if (!regex.matches(dateStr)) return false
-        return try {
-            LocalDate.parse(dateStr)
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun sanitizeText(value: String?, maxLen: Int): String? {
-        return value?.take(maxLen)?.replace(Regex("<[^>]*>"), "")?.trim()
-    }
+    private fun isOwnerMode(): Boolean = SyncRoleResolver.isOwnerMode(storage)
 
     fun clearSyncStatus() {
         _syncStatusMessage.value = null
         _syncWarning.value = null
         _syncAuthRequired.value = false
         _safAccessLost.value = false
+        _partnerRevoked.value = false
     }
 
     internal fun checkRateLimit(now: Long = Clock.System.now().toEpochMilliseconds()): Boolean {
@@ -273,12 +260,13 @@ class SyncManager(
         return true
     }
 
-    // Reactive Observer for Outbound Sync
     init {
-        observeChanges()
-        val partnerFileId = storage.getTargetSyncId()
-        if (!isOwnerMode() && !partnerFileId.isNullOrEmpty() && partnerFileId != "appDataFolder") {
-            backgroundSyncScheduler?.schedulePeriodicPartnerPull()
+        if (startObservers) {
+            observeChanges()
+            val partnerFileId = storage.getTargetSyncId()
+            if (!isOwnerMode() && !partnerFileId.isNullOrEmpty()) {
+                backgroundSyncScheduler?.schedulePeriodicPartnerPull()
+            }
         }
     }
 
@@ -321,13 +309,11 @@ class SyncManager(
         val ptFlow = queries.selectAllPregnancyTests().asFlow().mapToList(Dispatchers.IO)
         val remindersFlow = queries.selectAllReminders().asFlow().mapToList(Dispatchers.IO)
 
-        combine(birthControlFlow, entriesFlow, ptFlow, remindersFlow) { _, _, _, _ ->
-            Unit
-        }
+        combine(birthControlFlow, entriesFlow, ptFlow, remindersFlow) { _, _, _, _ -> Unit }
             .onEach { markObserverReady() }
-            .drop(1) // Skip initial DB snapshot emitted upon collection
+            .drop(1)
             .onEach { handleObservedDbChange() }
-            .debounce(changeDebounceMs.milliseconds) // Avoid rapid consecutive uploads, but keep delay low
+            .debounce(changeDebounceMs.milliseconds)
             .onEach { flushObservedDbChange() }
             .catch { e ->
                 if (e is CancellationException) throw e
@@ -336,9 +322,6 @@ class SyncManager(
             .launchIn(scope)
     }
 
-    /**
-     * Flushes any pending local changes accumulated during the debounce window.
-     */
     suspend fun flushPendingChanges(): Boolean {
         if (!isOwnerMode() || (!hasPendingChanges.value && !storage.hasPendingSyncUpload())) return true
         hasPendingChanges.value = true
@@ -425,9 +408,14 @@ class SyncManager(
     private fun hasPriorSyncState(): Boolean =
         storage.getLastSyncTimestamp() > 0L || !storage.getLastUploadedContentHash().isNullOrBlank()
 
-    private fun resolveRecoveryKeyBytes(): ByteArray? {
-        return storage.getRecoverySecretKey()?.takeIf { it.isNotEmpty() }
-            ?: storage.getSyncSecretKey()?.takeIf { it.isNotEmpty() }
+    internal fun resolveRecoveryKeyBytes(createIfMissing: Boolean = false): ByteArray? {
+        val existing = storage.getRecoverySecretKey()?.takeIf { it.isNotEmpty() }
+        if (existing != null) return existing
+        if (!createIfMissing) return null
+        val generated = rustBridge.generateRandomKey()
+        if (generated.isEmpty()) return null
+        storage.saveRecoverySecretKey(generated)
+        return generated
     }
 
     private suspend fun executeUploadLocked(): UploadOutcome {
@@ -495,7 +483,7 @@ class SyncManager(
 
     private suspend fun uploadRecoveryTarget(nowMs: Long, preserveWarning: Boolean): UploadOutcome {
         val client = recoveryBlobClient ?: return UploadOutcome.NoOp
-        val recoveryKeyBytes = resolveRecoveryKeyBytes()
+        val recoveryKeyBytes = resolveRecoveryKeyBytes(createIfMissing = true)
         if (recoveryKeyBytes == null) {
             handleMissingKey(hasPriorSyncState())
             return UploadOutcome.NoOp
@@ -566,10 +554,7 @@ class SyncManager(
     }
 
     private fun handleSkippedUpload(targetId: String, nowMs: Long): UploadOutcome {
-        _syncWarning.value = null
-        _syncAuthRequired.value = false
-        _safAccessLost.value = false
-        _syncStatusMessage.value = null
+        clearStatusFlags()
         recordSuccessfulSyncWallclock(nowMs)
         storage.setPendingSyncUpload(false)
         return UploadOutcome.Success(targetId)
@@ -620,10 +605,7 @@ class SyncManager(
     ): UploadOutcome {
         return if (result != null) {
             storage.saveLastUploadedContentHash(canonicalHash)
-            _syncWarning.value = null
-            _syncAuthRequired.value = false
-            _safAccessLost.value = false
-            _syncStatusMessage.value = null
+            clearStatusFlags()
             recordSuccessfulSyncWallclock()
             UploadOutcome.Success(result)
         } else {
@@ -632,142 +614,42 @@ class SyncManager(
         }
     }
 
-    private data class LocalSyncSnapshot(
-        val permissions: PartnerPermissions,
-        val birthControl: com.bloom.db.BirthControl?,
-        val entries: List<com.bloom.db.CycleEntry>,
-        val pregnancyTests: List<com.bloom.db.PregnancyTest>,
-        val reminders: List<com.bloom.db.Reminder>
-    )
-
-    private fun readLocalSyncSnapshot(): LocalSyncSnapshot {
-        return LocalSyncSnapshot(
-            permissions = rustBridge.getPartnerPermissions(),
-            birthControl = queries.getBirthControl().executeAsOneOrNull(),
-            entries = queries.selectAllEntries().executeAsList(),
-            pregnancyTests = queries.selectAllPregnancyTests().executeAsList(),
-            reminders = queries.selectAllReminders().executeAsList()
-        )
-    }
-
     fun buildFullOwnerBackupPayload(payloadVersion: Long): ByteArray {
-        val snapshot = readLocalSyncSnapshot()
-        val nowMs = Clock.System.now().toEpochMilliseconds()
-        val payload = SyncPayload(
-            lastUpdated = nowMs,
-            birthControl = snapshot.birthControl?.let { SyncBirthControl(it.type, it.isActive ?: true, it.reminderTime) },
-            entries = snapshot.entries.map {
-                SyncEntry(
-                    date = it.date,
-                    intensity = it.intensity?.toInt() ?: 0,
-                    notes = it.notes,
-                    sexualRelations = it.sexualRelations,
-                    painLevel = it.painLevel?.toInt(),
-                    symptoms = it.symptoms
-                )
-            },
-            pregnancyTests = snapshot.pregnancyTests.map { SyncPregnancyTest(it.date, it.result) },
-            reminders = snapshot.reminders.map {
-                SyncReminder(it.type, it.frequency, it.timeOfDay, it.nextDate, it.isActive ?: true)
-            },
-            permissions = snapshot.permissions,
+        val snapshot = SyncPayloadMapper.readSnapshot(database, rustBridge.getPartnerPermissions())
+        val payload = SyncPayloadMapper.buildFullOwnerBackupPayload(
+            snapshot = snapshot,
+            nowMs = Clock.System.now().toEpochMilliseconds(),
             payloadVersion = payloadVersion,
-            ownerUserId = storage.getUserId(),
-            isFullOwnerBackup = true
+            ownerUserId = storage.getUserId()
         )
         return AppJson.encodeToString(payload).encodeToByteArray()
     }
 
     private fun buildSyncPayload(nowMs: Long): SyncPayload {
-        val snapshot = readLocalSyncSnapshot()
-        val permissions = snapshot.permissions
-
-        val filteredEntries = snapshot.entries.mapNotNull { mapAndFilterEntry(it, permissions) }
-        val filteredReminders = snapshot.reminders.filter { rm ->
-            if (rm.type.replace(" ", "").equals("PregnancyTest", ignoreCase = true)) {
-                permissions.sharePregnancyTests
-            } else {
-                permissions.shareBirthControl
-            }
-        }.map { SyncReminder(it.type, it.frequency, it.timeOfDay, it.nextDate, it.isActive ?: true) }
-
-        return SyncPayload(
-            lastUpdated = nowMs,
-            birthControl = if (permissions.shareBirthControl) {
-                snapshot.birthControl?.let { SyncBirthControl(it.type, it.isActive ?: true, it.reminderTime) }
-            } else {
-                null
-            },
-            entries = filteredEntries,
-            pregnancyTests = if (permissions.sharePregnancyTests) {
-                snapshot.pregnancyTests.map { SyncPregnancyTest(it.date, it.result) }
-            } else {
-                emptyList()
-            },
-            reminders = filteredReminders,
-            permissions = permissions,
+        val snapshot = SyncPayloadMapper.readSnapshot(database, rustBridge.getPartnerPermissions())
+        return SyncPayloadMapper.buildPartnerPayload(
+            snapshot = snapshot,
+            nowMs = nowMs,
             payloadVersion = nextPayloadVersion(nowMs)
         )
     }
 
-    private fun mapAndFilterEntry(entry: com.bloom.db.CycleEntry, permissions: PartnerPermissions): SyncEntry? {
-        val redactedIntensity = calculateRedactedIntensity(entry, permissions)
-        val safeNotes = resolveSafeNotes(entry, permissions)
-        val sharedSymptoms = if (permissions.shareSymptomsMoods) entry.symptoms else null
-        val sharedPainLevel = if (permissions.shareSymptomsMoods) entry.painLevel?.toInt() else null
-        val sharedSexualRelations = if (permissions.shareSexualActivity) entry.sexualRelations else null
-
-        if (!hasSharedContent(redactedIntensity, safeNotes, sharedSymptoms, sharedPainLevel, sharedSexualRelations)) {
-            return null
-        }
-        return SyncEntry(
-            date = entry.date,
-            intensity = redactedIntensity,
-            notes = safeNotes,
-            sexualRelations = sharedSexualRelations,
-            painLevel = sharedPainLevel,
-            symptoms = sharedSymptoms
-        )
-    }
-
-    private fun calculateRedactedIntensity(entry: com.bloom.db.CycleEntry, permissions: PartnerPermissions): Int {
-        val originalIntensity = entry.intensity?.toInt() ?: 0
-        if (!permissions.shareCyclePhase) return 0
-        if (permissions.shareFlowIntensity) return originalIntensity
-        return if (originalIntensity > 0) 1 else 0
-    }
-
-    private fun resolveSafeNotes(entry: com.bloom.db.CycleEntry, permissions: PartnerPermissions): String? {
-        val rawNotes = if (permissions.shareSymptomsMoods) entry.notes else null
-        if (rawNotes == null || permissions.sharePregnancyTests) return rawNotes
-        val lower = rawNotes.lowercase()
-        val containsKeywords = lower.contains("pregnan") || lower.contains("hcg") || lower.contains("positive") || lower.contains("negative")
-        return if (containsKeywords) null else rawNotes
-    }
-
-    private fun hasSharedContent(intensity: Int, notes: String?, symptoms: String?, painLevel: Int?, sexual: String?): Boolean {
-        val hasIntensity = intensity > 0
-        val hasNotes = !notes.isNullOrBlank()
-        val hasSymptoms = !symptoms.isNullOrEmpty()
-        val hasPain = (painLevel ?: 0) > 0
-        val hasSexual = !sexual.isNullOrEmpty()
-        return hasIntensity || hasNotes || hasSymptoms || hasPain || hasSexual
-    }
-
     private fun mapUploadExceptionToOutcome(e: Exception): UploadOutcome {
-        if (e is SafAccessLostException) return handleSafAccessLostUpload()
+        if (e is SafAccessLostException) {
+            recordSafAccessLost()
+            return UploadOutcome.AuthRequired
+        }
         _syncWarning.value = e.message ?: "Sync upload failed."
         return UploadOutcome.RetryableFailure(e)
     }
 
-    private fun handleSafAccessLostUpload(): UploadOutcome {
+    private fun recordSafAccessLost() {
         if (syncAttemptTimestamps.isNotEmpty()) {
             syncAttemptTimestamps.removeAt(syncAttemptTimestamps.lastIndex)
         }
         _safAccessLost.value = true
         _syncAuthRequired.value = true
         _syncWarning.value = "Sync file access lost. Please reconnect your sync file."
-        return UploadOutcome.AuthRequired
     }
 
     suspend fun forceResync(): Boolean = manualRefresh(forceResync = true)
@@ -776,7 +658,7 @@ class SyncManager(
         withContext(Dispatchers.IO) {
             val partnerFileId = storage.getTargetSyncId()
             val isOwner = isOwnerMode()
-            if (isOwner || partnerFileId.isNullOrBlank() || partnerFileId == "appDataFolder") {
+            if (isOwner || partnerFileId.isNullOrBlank()) {
                 return@withContext PullOutcome.NoOp
             }
             executePullLocked(partnerFileId = partnerFileId, isOwner = false, forceResync = false)
@@ -784,20 +666,21 @@ class SyncManager(
     }
 
     private fun hasLocalOwnerData(): Boolean {
-        val queries = database.cycleQueries
         return queries.selectAllEntries().executeAsList().isNotEmpty() ||
             queries.selectAllPregnancyTests().executeAsList().isNotEmpty() ||
             queries.selectAllReminders().executeAsList().isNotEmpty() ||
             queries.getBirthControl().executeAsOneOrNull() != null
     }
 
-    private fun shouldUploadOnManualRefresh(isOwner: Boolean, forceResync: Boolean): Boolean =
-        isOwner && (
-            hasLocalOwnerData() ||
-                hasPendingChanges.value ||
-                storage.hasPendingSyncUpload() ||
-                (!forceResync && hasPriorSyncState())
-            )
+    private fun hasPendingOrPriorState(forceResync: Boolean): Boolean {
+        if (hasPendingChanges.value || storage.hasPendingSyncUpload()) return true
+        return !forceResync && hasPriorSyncState()
+    }
+
+    private fun shouldUploadOnManualRefresh(isOwner: Boolean, forceResync: Boolean): Boolean {
+        if (!isOwner) return false
+        return hasLocalOwnerData() || hasPendingOrPriorState(forceResync)
+    }
 
     suspend fun manualRefresh(forceResync: Boolean = false): Boolean = uploadMutex.withLock {
         if (!forceResync && !checkRateLimit()) {
@@ -812,7 +695,7 @@ class SyncManager(
                 return@withContext prepareAndUploadPayloadLocked() != null
             }
 
-            if (!isOwner && !partnerFileId.isNullOrEmpty() && partnerFileId != "appDataFolder") {
+            if (!isOwner && !partnerFileId.isNullOrEmpty()) {
                 backgroundSyncScheduler?.schedulePeriodicPartnerPull()
             }
 
@@ -826,15 +709,12 @@ class SyncManager(
         forceResync: Boolean
     ): PullOutcome {
         if (storage.getSafFileUri().isNullOrBlank()) {
-            return handleSafAccessLostPull()
+            recordSafAccessLost()
+            return PullOutcome.AuthRequired
         }
         val mark = TimeSource.Monotonic.markNow()
         return try {
-            val encryptedBase64 = if (isOwner) {
-                googleDriveManager.pullSyncBlob()
-            } else {
-                fetchPartnerBlob(partnerFileId)
-            }
+            val encryptedBase64 = if (isOwner) googleDriveManager.pullSyncBlob() else fetchPartnerBlob(partnerFileId)
             if (encryptedBase64.isNullOrEmpty()) {
                 _syncWarning.value = "No sync data found or failed to read sync file."
                 return PullOutcome.RetryableFailure(null)
@@ -858,7 +738,7 @@ class SyncManager(
     }
 
     private suspend fun fetchPartnerBlob(partnerFileId: String?): String? {
-        return if (!partnerFileId.isNullOrEmpty() && partnerFileId != "appDataFolder") {
+        return if (!partnerFileId.isNullOrEmpty()) {
             googleDriveManager.downloadPublicSyncBlob(partnerFileId)
         } else {
             googleDriveManager.pullSyncBlob()
@@ -909,19 +789,12 @@ class SyncManager(
     }
 
     private fun mapPullExceptionToOutcome(e: Exception): PullOutcome {
-        if (e is SafAccessLostException) return handleSafAccessLostPull()
+        if (e is SafAccessLostException) {
+            recordSafAccessLost()
+            return PullOutcome.AuthRequired
+        }
         _syncWarning.value = e.message ?: "Sync refresh failed."
         return PullOutcome.RetryableFailure(e)
-    }
-
-    private fun handleSafAccessLostPull(): PullOutcome {
-        if (syncAttemptTimestamps.isNotEmpty()) {
-            syncAttemptTimestamps.removeAt(syncAttemptTimestamps.lastIndex)
-        }
-        _safAccessLost.value = true
-        _syncAuthRequired.value = true
-        _syncWarning.value = "Sync file access lost. Please reconnect your sync file."
-        return PullOutcome.AuthRequired
     }
 
     private fun wipePartnerStateSilently() {
@@ -946,6 +819,8 @@ class SyncManager(
         _syncAuthRequired.value = false
         _safAccessLost.value = false
         _syncStatusMessage.value = null
+        _partnerRevoked.value = true
+        onPartnerRevoked?.invoke()
     }
 
     private fun importEncryptedSyncPayloadInternal(
@@ -981,17 +856,23 @@ class SyncManager(
             return false
         }
 
-        val payload = decodeAndValidatePayloadHeader(rawJson, forceResync) ?: return false
+        val payload = SyncPayloadMapper.decodeAndValidatePayloadHeader(
+            rawJson = rawJson,
+            forceResync = forceResync,
+            lastImportedVersion = storage.getLastImportedVersion(),
+            lastSyncTimestamp = storage.getLastSyncTimestamp(),
+            onWarning = { _syncWarning.value = it }
+        ) ?: return false
         return applyValidatedPayload(payload)
     }
 
     private fun applyValidatedPayload(payload: SyncPayload): Boolean {
-        val validatedData = validatePayloadItems(payload) ?: return false
+        val validatedData = SyncPayloadMapper.validatePayloadItems(payload)
         payload.permissions?.let {
             storage.savePartnerPermissionsJson(AppJson.encodeToString(it))
             rustBridge.savePartnerPermissions(it)
         }
-        commitPayloadToDatabase(payload, validatedData)
+        SyncPayloadMapper.commitPayloadToDatabase(database, payload, validatedData)
         cycleTracker?.refreshCycleState()
         if (payload.lastUpdated > 0L) {
             storage.saveLastSyncTimestamp(payload.lastUpdated)
@@ -1016,10 +897,8 @@ class SyncManager(
     }
 
     private suspend fun pullRecoveryRawBlob(): String? {
-        val hasRecoveryUri = !storage.getRecoverySafUri().isNullOrBlank()
-        return (if (hasRecoveryUri) recoveryBlobClient?.pullSyncBlob() else null)
-            ?: recoveryBlobClient?.pullSyncBlob()
-            ?: googleDriveManager.pullSyncBlob()
+        val client = recoveryBlobClient ?: return googleDriveManager.pullSyncBlob()
+        return client.pullSyncBlob()
     }
 
     private suspend fun restoreOwnerBackupLocked(): Boolean {
@@ -1037,7 +916,7 @@ class SyncManager(
             _syncWarning.value = "Sync payload exceeds maximum allowed size."
             return false
         }
-        val recoveryKey = resolveRecoveryKeyBytes()
+        val recoveryKey = resolveRecoveryKeyBytes(createIfMissing = false)
         if (recoveryKey == null) {
             _syncWarning.value = "Recovery key missing on this device."
             return false
@@ -1047,6 +926,12 @@ class SyncManager(
         } finally {
             recoveryKey.fill(0)
         }
+    }
+
+    private fun matchesOwnerUserId(payloadOwnerId: String?): Boolean {
+        val localUserId = storage.getUserId()
+        if (payloadOwnerId.isNullOrBlank() || localUserId.isNullOrBlank()) return true
+        return payloadOwnerId.equals(localUserId, ignoreCase = true)
     }
 
     private fun decryptAndApplyOwnerBackup(
@@ -1060,12 +945,13 @@ class SyncManager(
             _syncWarning.value = "Failed to decrypt backup file (key mismatch)."
             return false
         }
-        val payload = decodePayloadOrNull(rawJson) ?: return false
-        if (!validatePayloadItemCounts(payload)) return false
-        val localUserId = storage.getUserId()
-        if (!payload.ownerUserId.isNullOrBlank() && !localUserId.isNullOrBlank() &&
-            !payload.ownerUserId.equals(localUserId, ignoreCase = true)
-        ) {
+        val payload = SyncPayloadMapper.decodePayloadOrNull(rawJson) { _syncWarning.value = it } ?: return false
+        if (!payload.isFullOwnerBackup) {
+            _syncWarning.value = "Selected file is not a full owner backup."
+            return false
+        }
+        if (!SyncPayloadMapper.validatePayloadItemCounts(payload) { _syncWarning.value = it }) return false
+        if (!matchesOwnerUserId(payload.ownerUserId)) {
             _syncWarning.value = "Account ID does not match this backup file."
             return false
         }
@@ -1073,140 +959,6 @@ class SyncManager(
         clearStatusFlags()
         recordSuccessfulSyncWallclock()
         return true
-    }
-
-    private fun decodePayloadOrNull(rawJson: String): SyncPayload? {
-        return try {
-            AppJson.decodeFromString<SyncPayload>(rawJson)
-        } catch (_: Throwable) {
-            _syncWarning.value = "Received malformed sync payload."
-            null
-        }
-    }
-
-    private fun decodeAndValidatePayloadHeader(rawJson: String, forceResync: Boolean): SyncPayload? {
-        val payload = decodePayloadOrNull(rawJson) ?: return null
-        if (!forceResync && payload.payloadVersion > 0L && payload.payloadVersion < storage.getLastImportedVersion()) {
-            throw StaleSyncPayloadException("Sync skipped: remote payload version is older than last imported version.")
-        }
-        if (!validatePayloadTimestamp(payload, forceResync)) return null
-        if (!validatePayloadItemCounts(payload)) return null
-        return payload
-    }
-
-    private fun validatePayloadTimestamp(payload: SyncPayload, forceResync: Boolean): Boolean {
-        if (payload.lastUpdated <= 0L) {
-            _syncWarning.value = "Sync payload has an invalid timestamp."
-            return false
-        }
-        val lastTs = storage.getLastSyncTimestamp()
-        if (!forceResync && lastTs > 0L && payload.lastUpdated < lastTs - 300_000L) {
-            _syncWarning.value = "Sync skipped: remote timestamp is older than last sync (possible clock skew). Use force resync if clocks changed."
-            return false
-        }
-        val now = Clock.System.now().toEpochMilliseconds()
-        if (!forceResync && payload.lastUpdated > now + 86_400_000L) {
-            _syncWarning.value = "Sync skipped: remote timestamp is more than 24 hours in the future (check device clock)."
-            return false
-        }
-        return true
-    }
-
-    private fun validatePayloadItemCounts(payload: SyncPayload): Boolean {
-        if (payload.entries.size > 5000 || payload.pregnancyTests.size > 1000 || payload.reminders.size > 100) {
-            _syncWarning.value = "Sync payload exceeds item count limits."
-            return false
-        }
-        return true
-    }
-
-    private data class ValidatedSyncData(
-        val entries: List<ValidatedEntry>,
-        val tests: List<ValidatedPregnancyTest>,
-        val reminders: List<ValidatedReminder>
-    )
-
-    private data class ValidatedEntry(
-        val date: String,
-        val intensity: Int,
-        val notes: String?,
-        val sexualRelations: String?,
-        val painLevel: Int?,
-        val symptoms: String?
-    )
-    private data class ValidatedPregnancyTest(
-        val date: String,
-        val result: String
-    )
-    private data class ValidatedReminder(
-        val type: String,
-        val frequency: String,
-        val timeOfDay: String?,
-        val nextDate: String?,
-        val isActive: Boolean
-    )
-
-    private fun validatePayloadItems(payload: SyncPayload): ValidatedSyncData? {
-        val dateRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
-
-        val validatedEntries = payload.entries.mapNotNull { validateSingleEntry(it, dateRegex) }
-        val validatedTests = payload.pregnancyTests.mapNotNull { validateSingleTest(it, dateRegex) }
-        val validatedReminders = payload.reminders.mapNotNull { validateSingleReminder(it, dateRegex) }
-
-        return ValidatedSyncData(validatedEntries, validatedTests, validatedReminders)
-    }
-
-    private fun validateSingleEntry(entry: SyncEntry, dateRegex: Regex): ValidatedEntry? {
-        if (!isValidCalendarDate(entry.date, dateRegex)) return null
-        val validIntensity = entry.intensity.coerceIn(0, 5)
-        val validPainLevel = entry.painLevel?.coerceIn(0, 10)
-        val cleanNotes = sanitizeText(entry.notes, 500)
-        val cleanSymptoms = sanitizeText(entry.symptoms, 200)
-        val cleanSexual = sanitizeText(entry.sexualRelations, 50)
-        return ValidatedEntry(entry.date, validIntensity, cleanNotes, cleanSexual, validPainLevel, cleanSymptoms)
-    }
-
-    private fun validateSingleTest(pt: SyncPregnancyTest, dateRegex: Regex): ValidatedPregnancyTest? {
-        val cleanResult = sanitizeText(pt.result, 100)
-        if (!isValidCalendarDate(pt.date, dateRegex) || cleanResult.isNullOrEmpty()) return null
-        return ValidatedPregnancyTest(pt.date, cleanResult)
-    }
-
-    private fun validateSingleReminder(rm: SyncReminder, dateRegex: Regex): ValidatedReminder? {
-        val cleanType = sanitizeText(rm.type, 50)
-        if (cleanType.isNullOrEmpty()) return null
-        val cleanFreq = sanitizeText(rm.frequency, 50) ?: ""
-        val cleanTime = sanitizeText(rm.timeOfDay, 50)
-        val validNext = if (rm.nextDate != null && isValidCalendarDate(rm.nextDate, dateRegex)) rm.nextDate else null
-        return ValidatedReminder(cleanType, cleanFreq, cleanTime, validNext, rm.isActive)
-    }
-
-    private fun commitPayloadToDatabase(payload: SyncPayload, validatedData: ValidatedSyncData) {
-        database.transaction {
-            queries.deleteAllEntries()
-            queries.deleteAllPregnancyTests()
-            queries.deleteAllReminders()
-
-            val bcType = sanitizeText(payload.birthControl?.type, 50)
-            if (payload.birthControl != null && !bcType.isNullOrEmpty()) {
-                val bcReminder = sanitizeText(payload.birthControl.reminderTime, 50)
-                queries.setBirthControlWithReminder(bcType, bcReminder, payload.birthControl.isActive)
-            } else {
-                queries.deleteBirthControl()
-            }
-
-            validatedData.entries.forEach { entry ->
-                queries.insertEntry(entry.date, entry.intensity, entry.notes, entry.sexualRelations, entry.painLevel, entry.symptoms)
-            }
-
-            validatedData.tests.forEach { pt ->
-                queries.insertPregnancyTest(pt.date, pt.result)
-            }
-
-            validatedData.reminders.forEach { rm ->
-                queries.insertReminder(rm.type, rm.frequency, rm.timeOfDay, rm.nextDate, rm.isActive)
-            }
-        }
     }
 
     @OptIn(ExperimentalEncodingApi::class)
@@ -1218,7 +970,6 @@ class SyncManager(
             val encryptionKeyBase64 = Base64.Default.encode(encryptionKeyBytes)
             val dynamicPayload = "$encryptionKeyBase64|$timestamp|$fileId"
 
-            // C-1: Ephemeral transport key instead of hardcoded PAIRING_TRANSPORT_KEY
             val ephemeralTransportKeyBase64 = Base64.Default.encode(ephemeralTransportKeyBytes)
             val encryptedBase64 = rustBridge.encryptForSync(dynamicPayload, ephemeralTransportKeyBase64)
             return "$ephemeralTransportKeyBase64:$encryptedBase64".encodeToByteArray()
@@ -1236,7 +987,7 @@ class SyncManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SafAccessLostException) {
-                handleSafAccessLostUpload()
+                recordSafAccessLost()
                 false
             } catch (e: Exception) {
                 _syncWarning.value = e.message ?: "Failed to revoke sync access."
@@ -1296,20 +1047,25 @@ class SyncManager(
         hasPendingChanges.value = false
         pendingSyncCoordinator.clearPendingAndCancel()
         if (!currentUri.isNullOrBlank()) {
-            writeRevocationTombstoneBestEffort(deleteRemoteFile)
+            val canDeleteRemote = deleteRemoteFile && currentUri != storage.getRecoverySafUri()
+            writeRevocationTombstoneBestEffort(canDeleteRemote)
         }
         unlinkPartnerSyncLocalState()
         return true
     }
 
     private suspend fun writeRevocationTombstoneBestEffort(deleteRemoteFile: Boolean) {
-        runCatching {
+        try {
             googleDriveManager.pushSyncBlob("REVOKED".encodeToByteArray(), SAF_SYNC_TARGET_ID, null, null)
-        }.onFailure { if (it is CancellationException) throw it }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {}
         if (deleteRemoteFile) {
-            runCatching {
+            try {
                 googleDriveManager.deleteSyncBlob()
-            }.onFailure { if (it is CancellationException) throw it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {}
         }
     }
 

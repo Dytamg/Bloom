@@ -180,6 +180,20 @@ fun PartnerPermissionsScreen(
                 onCheckedChange = { permissions = permissions.copy(shareSexualActivity = it) }
             )
 
+            PermissionItem(
+                title = AppStrings.get("perm_notes_title"),
+                description = AppStrings.get("perm_notes_desc"),
+                checked = permissions.shareNotes,
+                onCheckedChange = { permissions = permissions.copy(shareNotes = it) }
+            )
+
+            PermissionItem(
+                title = AppStrings.get("perm_reminders_title"),
+                description = AppStrings.get("perm_reminders_desc"),
+                checked = permissions.shareReminders,
+                onCheckedChange = { permissions = permissions.copy(shareReminders = it) }
+            )
+
             if (storage != null && safLauncher != null) {
                 PersonalRecoveryBackupCard(
                     recoverySafUri = recoverySafUri,

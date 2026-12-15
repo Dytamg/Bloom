@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import com.bloom.utils.AppJson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -249,6 +250,66 @@ class CycleTracker(
                 refreshCycleStateInternal()
             }
         }
+    }
+
+    private fun launchWrite(block: () -> Unit) {
+        if (isReadOnlyMode()) return
+        coroutineScope.launch(Dispatchers.IO) {
+            trackerMutex.withLock {
+                if (!isReadOnlyMode()) block()
+            }
+        }
+    }
+
+    /** Persists birth control method, reminder time, and active state on IO. */
+    fun saveBirthControl(type: String, reminderTime: String?, isActive: Boolean) = launchWrite {
+        cycleQueries.setBirthControlWithReminder(type, reminderTime, isActive)
+    }
+
+    /** Deletes the stored birth control record on IO. */
+    fun deleteBirthControl() = launchWrite {
+        cycleQueries.deleteBirthControl()
+    }
+
+    /** Saves a reminder entry on IO. */
+    fun saveReminder(
+        type: String,
+        frequency: String,
+        time: String,
+        isActive: Boolean,
+        nextDate: String? = null
+    ) = launchWrite {
+        cycleQueries.insertReminder(type, frequency, time, nextDate, isActive)
+    }
+
+    /** Updates whether an existing reminder is active on IO. */
+    fun toggleReminderActive(id: Long, isActive: Boolean) = launchWrite {
+        cycleQueries.updateReminderActive(isActive, id)
+    }
+
+    /** Deletes a reminder by ID on IO. */
+    fun deleteReminder(id: Long) = launchWrite {
+        cycleQueries.deleteReminder(id)
+    }
+
+    /** Transactionally saves or replaces a pregnancy test entry on IO. */
+    fun savePregnancyTest(
+        date: String,
+        result: String,
+        notes: String? = null,
+        existingDate: String? = null
+    ) = launchWrite {
+        cycleQueries.transaction {
+            if (existingDate != null && existingDate != date) {
+                cycleQueries.deletePregnancyTestByDate(existingDate)
+            }
+            cycleQueries.insertPregnancyTest(date, result)
+        }
+    }
+
+    /** Deletes a pregnancy test entry by date on IO. */
+    fun deletePregnancyTest(date: String) = launchWrite {
+        cycleQueries.deletePregnancyTestByDate(date)
     }
 
     fun deleteEntry(id: Long) {

@@ -46,7 +46,9 @@ fun PartnerSettingsScreen(
         AppStrings.get("perm_symptoms_moods") to partnerPerms.shareSymptomsMoods,
         AppStrings.get("perm_sexual_activity") to partnerPerms.shareSexualActivity,
         AppStrings.get("perm_birth_control") to partnerPerms.shareBirthControl,
-        AppStrings.get("perm_pregnancy_tests") to partnerPerms.sharePregnancyTests
+        AppStrings.get("perm_pregnancy_tests") to partnerPerms.sharePregnancyTests,
+        AppStrings.get("perm_notes_title") to partnerPerms.shareNotes,
+        AppStrings.get("perm_reminders_title") to partnerPerms.shareReminders
     )
 
     Scaffold(

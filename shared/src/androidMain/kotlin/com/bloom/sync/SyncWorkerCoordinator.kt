@@ -94,7 +94,8 @@ class SyncWorkerCoordinator(private val context: Context, private val tag: Strin
             storage = storage,
             googleDriveManager = blobClient,
             backgroundSyncScheduler = backgroundSyncScheduler,
-            recoveryBlobClient = recoveryClient
+            recoveryBlobClient = recoveryClient,
+            startObservers = false
         )
         return openedDriver to manager
     }

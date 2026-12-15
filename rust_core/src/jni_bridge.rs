@@ -1,16 +1,25 @@
-use jni::objects::{JClass, JString, JByteArray};
+use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jbyteArray, jstring};
 use jni::JNIEnv;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use zeroize::Zeroizing;
-use base64::{Engine as _, engine::general_purpose};
-use crate::crypto::*;
-use crate::domain::*;
 
-pub fn jstring_to_bounded_string(env: &mut JNIEnv, jstr: &JString) -> Result<String, &'static str> {
+use crate::crypto::{
+    decrypt_from_sync_internal, derive_key_argon2, encrypt_for_sync_internal,
+    generate_pin_hash_internal, generate_random_key_internal, lock_database_internal,
+    unlock_with_biometric_internal, verify_and_unlock_internal, MAX_JNI_INPUT_BYTES,
+};
+use crate::domain::{
+    analyze_cycle_history_internal, calculate_next_cycle_native_internal, calculate_phase_internal,
+    get_partner_permissions_internal, save_partner_permissions_internal, PartnerPermissions,
+};
+
+fn jstring_to_bounded_string(env: &mut JNIEnv, jstr: &JString) -> Result<String, &'static str> {
     if jstr.is_null() {
         return Err("JNI string is null");
     }
-    let s: String = env.get_string(jstr)
+    let s: String = env
+        .get_string(jstr)
         .map_err(|_| "Failed to get JNI string")?
         .into();
     if s.len() > MAX_JNI_INPUT_BYTES {
@@ -19,55 +28,90 @@ pub fn jstring_to_bounded_string(env: &mut JNIEnv, jstr: &JString) -> Result<Str
     Ok(s)
 }
 
-pub fn jbytearray_to_bounded_vec(env: &JNIEnv, arr: &JByteArray) -> Result<Vec<u8>, &'static str> {
+fn jbytearray_to_bounded_vec(env: &JNIEnv, arr: &JByteArray) -> Result<Vec<u8>, &'static str> {
     if arr.is_null() {
         return Err("JNI byte array is null");
     }
-    let len = env.get_array_length(arr)
+    let len = env
+        .get_array_length(arr)
         .map_err(|_| "Failed to read JNI byte array length")?;
-    if len < 0 || len as usize > MAX_JNI_INPUT_BYTES {
-        return Err("JNI byte array length invalid or exceeds limit");
+    let Ok(len_usize) = usize::try_from(len) else {
+        return Err("JNI byte array length invalid");
+    };
+    if len_usize > MAX_JNI_INPUT_BYTES {
+        return Err("JNI byte array length exceeds limit");
     }
     env.convert_byte_array(arr)
         .map_err(|_| "Failed to convert JNI byte array")
 }
 
-pub fn with_jni_json_io<F>(env: JNIEnv, jstr: JString, f: F) -> jstring
+#[allow(clippy::needless_pass_by_value)]
+fn with_jni_json_io<F>(mut env: JNIEnv, jstr: JString, f: F) -> jstring
 where
     F: FnOnce(&mut JNIEnv, &str) -> String,
 {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut env_mut = env; let _ = &mut env_mut; #[allow(unused_mut)] let _ = &mut env_mut;
-        let input = match jstring_to_bounded_string(&mut env_mut, &jstr) {
-            Ok(s) => s,
-            Err(_) => return std::ptr::null_mut() as jstring,
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(input) = jstring_to_bounded_string(&mut env, &jstr) else {
+            return std::ptr::null_mut();
         };
-        let output = f(&mut env_mut, &input);
-        match env_mut.new_string(output) {
+        let output = f(&mut env, &input);
+        match env.new_string(output) {
             Ok(s) => s.into_raw(),
-            Err(_) => std::ptr::null_mut() as jstring,
+            Err(_) => std::ptr::null_mut(),
         }
-    })).unwrap_or(std::ptr::null_mut() as jstring)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
-pub fn with_jni_bytes_io<F>(env: JNIEnv, arr: JByteArray, f: F) -> jbyteArray
+#[allow(clippy::needless_pass_by_value)]
+fn with_jni_bytes_io<F>(env: JNIEnv, arr: JByteArray, f: F) -> jbyteArray
 where
-    F: FnOnce(&JNIEnv, &[u8]) -> Vec<u8>,
+    F: FnOnce(&JNIEnv, &[u8]) -> Zeroizing<Vec<u8>>,
 {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let input = match jbytearray_to_bounded_vec(&env, &arr) {
-            Ok(v) => Zeroizing::new(v),
-            Err(_) => return std::ptr::null_mut() as jbyteArray,
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(raw) = jbytearray_to_bounded_vec(&env, &arr) else {
+            return std::ptr::null_mut();
         };
+        let input = Zeroizing::new(raw);
         let output = f(&env, &input);
+        if output.is_empty() {
+            return std::ptr::null_mut();
+        }
         match env.byte_array_from_slice(&output) {
             Ok(jarr) => jarr.into_raw(),
-            Err(_) => std::ptr::null_mut() as jbyteArray,
+            Err(_) => std::ptr::null_mut(),
         }
-    })).unwrap_or(std::ptr::null_mut() as jbyteArray)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn run_sync_crypto_jni(
+    mut env: JNIEnv,
+    data_json: JString,
+    shared_key_base64: JString,
+    transform_fn: impl FnOnce(&str, &str) -> Zeroizing<String>,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(raw_data) = jstring_to_bounded_string(&mut env, &data_json) else {
+            return std::ptr::null_mut();
+        };
+        let data = Zeroizing::new(raw_data);
+        let Ok(raw_key) = jstring_to_bounded_string(&mut env, &shared_key_base64) else {
+            return std::ptr::null_mut();
+        };
+        let key = Zeroizing::new(raw_key);
+        let result = transform_fn(&data, &key);
+        match env.new_string(&*result) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
 pub extern "system" fn Java_com_bloom_ffi_RustBridge_calculate_1cycle_1phase(
     env: JNIEnv,
     _class: JClass,
@@ -75,24 +119,13 @@ pub extern "system" fn Java_com_bloom_ffi_RustBridge_calculate_1cycle_1phase(
     avg_cycle_length: i32,
 ) -> jstring {
     with_jni_json_io(env, last_period_date, |_env, date_str| {
-        let today = chrono::Local::now().date_naive();
+        let today = jiff::Zoned::now().date();
         calculate_phase_internal(date_str, avg_cycle_length, today)
     })
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_bloom_ffi_RustBridge_predict_1next_1period(
-    env: JNIEnv,
-    _class: JClass,
-    last_period_date: JString,
-    avg_cycle_length: i32,
-) -> jstring {
-    with_jni_json_io(env, last_period_date, |_env, date_str| {
-        predict_next_period_internal(date_str, avg_cycle_length)
-    })
-}
-
-#[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
 pub extern "system" fn Java_com_bloom_ffi_RustBridge_analyze_1cycle_1history(
     env: JNIEnv,
     _class: JClass,
@@ -104,21 +137,22 @@ pub extern "system" fn Java_com_bloom_ffi_RustBridge_analyze_1cycle_1history(
 }
 
 #[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
 pub extern "system" fn Java_com_bloom_ffi_RustBridge_generate_1pin_1hash(
     env: JNIEnv,
     _class: JClass,
     pin: JByteArray,
 ) -> jbyteArray {
     with_jni_bytes_io(env, pin, |_env, pin_bytes| {
-        if let Ok(pin_str) = std::str::from_utf8(pin_bytes) {
-            generate_pin_hash_internal(pin_str)
-        } else {
-            vec![]
-        }
+        let hash = std::str::from_utf8(pin_bytes)
+            .map(generate_pin_hash_internal)
+            .unwrap_or_default();
+        Zeroizing::new(hash)
     })
 }
 
 #[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
 pub extern "system" fn Java_com_bloom_ffi_RustBridge_verify_1and_1unlock(
     env: JNIEnv,
     _class: JClass,
@@ -126,82 +160,82 @@ pub extern "system" fn Java_com_bloom_ffi_RustBridge_verify_1and_1unlock(
     input_pin: JByteArray,
     derivation_salt: JByteArray,
 ) -> jboolean {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let hash_bytes = match jbytearray_to_bounded_vec(&env, &pin_hash) {
-            Ok(v) => Zeroizing::new(v),
-            Err(_) => return 0,
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(raw_hash) = jbytearray_to_bounded_vec(&env, &pin_hash) else {
+            return 0;
         };
-        let pin_bytes = match jbytearray_to_bounded_vec(&env, &input_pin) {
-            Ok(v) => Zeroizing::new(v),
-            Err(_) => return 0,
+        let hash_bytes = Zeroizing::new(raw_hash);
+        let Ok(raw_pin) = jbytearray_to_bounded_vec(&env, &input_pin) else {
+            return 0;
         };
-        let salt_bytes = match jbytearray_to_bounded_vec(&env, &derivation_salt) {
-            Ok(v) => Zeroizing::new(v),
-            Err(_) => return 0,
+        let pin_bytes = Zeroizing::new(raw_pin);
+        let Ok(raw_salt) = jbytearray_to_bounded_vec(&env, &derivation_salt) else {
+            return 0;
         };
-        let result = if let Ok(pin_str) = std::str::from_utf8(&pin_bytes) {
-            verify_and_unlock_internal(&hash_bytes, pin_str, &salt_bytes)
-        } else {
-            false
-        };
-        if result { 1 } else { 0 }
-    })).unwrap_or(0)
+        let salt_bytes = Zeroizing::new(raw_salt);
+        let unlocked = std::str::from_utf8(&pin_bytes)
+            .is_ok_and(|pin_str| verify_and_unlock_internal(&hash_bytes, pin_str, &salt_bytes));
+        u8::from(unlocked)
+    }))
+    .unwrap_or(0)
 }
 
 #[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
 pub extern "system" fn Java_com_bloom_ffi_RustBridge_derive_1key(
     env: JNIEnv,
     _class: JClass,
     pin: JByteArray,
     derivation_salt: JByteArray,
 ) -> jbyteArray {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let pin_bytes = match jbytearray_to_bounded_vec(&env, &pin) {
-            Ok(v) => Zeroizing::new(v),
-            Err(_) => return std::ptr::null_mut() as jbyteArray,
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(raw_pin) = jbytearray_to_bounded_vec(&env, &pin) else {
+            return std::ptr::null_mut();
         };
-        let salt_bytes = match jbytearray_to_bounded_vec(&env, &derivation_salt) {
-            Ok(v) => Zeroizing::new(v),
-            Err(_) => return std::ptr::null_mut() as jbyteArray,
+        let pin_bytes = Zeroizing::new(raw_pin);
+        let Ok(raw_salt) = jbytearray_to_bounded_vec(&env, &derivation_salt) else {
+            return std::ptr::null_mut();
         };
-        let derived = Zeroizing::new(if let Ok(pin_str) = std::str::from_utf8(&pin_bytes) {
-            derive_key_argon2(pin_str, &salt_bytes)
-        } else {
-            vec![]
-        });
+        let salt_bytes = Zeroizing::new(raw_salt);
+        let derived = std::str::from_utf8(&pin_bytes)
+            .map(|pin_str| derive_key_argon2(pin_str, &salt_bytes))
+            .unwrap_or_default();
+        if derived.is_empty() {
+            return std::ptr::null_mut();
+        }
         match env.byte_array_from_slice(&derived) {
             Ok(arr) => arr.into_raw(),
-            Err(_) => std::ptr::null_mut() as jbyteArray,
+            Err(_) => std::ptr::null_mut(),
         }
-    })).unwrap_or(std::ptr::null_mut() as jbyteArray)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
 pub extern "system" fn Java_com_bloom_ffi_RustBridge_unlock_1with_1biometric(
     env: JNIEnv,
     _class: JClass,
     key_bytes: JByteArray,
 ) -> jboolean {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let bytes = match jbytearray_to_bounded_vec(&env, &key_bytes) {
-            Ok(v) => Zeroizing::new(v),
-            Err(_) => return 0,
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(raw_bytes) = jbytearray_to_bounded_vec(&env, &key_bytes) else {
+            return 0;
         };
-        if unlock_with_biometric_internal(&bytes) { 1 } else { 0 }
-    })).unwrap_or(0)
+        let bytes = Zeroizing::new(raw_bytes);
+        u8::from(unlock_with_biometric_internal(&bytes))
+    }))
+    .unwrap_or(0)
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_bloom_ffi_RustBridge_lock_1database(
-    _env: JNIEnv,
-    _class: JClass,
-) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        lock_database_internal();
-    }));
+#[allow(clippy::needless_pass_by_value)]
+pub extern "system" fn Java_com_bloom_ffi_RustBridge_lock_1database(_env: JNIEnv, _class: JClass) {
+    let _ = catch_unwind(AssertUnwindSafe(lock_database_internal));
 }
 
 #[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
 pub extern "system" fn Java_com_bloom_ffi_RustBridge_save_1partner_1permissions(
     _env: JNIEnv,
     _class: JClass,
@@ -211,8 +245,10 @@ pub extern "system" fn Java_com_bloom_ffi_RustBridge_save_1partner_1permissions(
     share_birth_control: jboolean,
     share_pregnancy_tests: jboolean,
     share_sexual_activity: jboolean,
+    share_notes: jboolean,
+    share_reminders: jboolean,
 ) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
         let perms = PartnerPermissions {
             share_cycle_phase: share_cycle_phase != 0,
             share_flow_intensity: share_flow_intensity != 0,
@@ -220,114 +256,48 @@ pub extern "system" fn Java_com_bloom_ffi_RustBridge_save_1partner_1permissions(
             share_birth_control: share_birth_control != 0,
             share_pregnancy_tests: share_pregnancy_tests != 0,
             share_sexual_activity: share_sexual_activity != 0,
+            share_notes: share_notes != 0,
+            share_reminders: share_reminders != 0,
         };
         save_partner_permissions_internal(perms);
     }));
 }
 
 #[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
 pub extern "system" fn Java_com_bloom_ffi_RustBridge_get_1partner_1permissions_1json(
     env: JNIEnv,
     _class: JClass,
 ) -> jstring {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut env_mut = env; let _ = &mut env_mut; #[allow(unused_mut)] let _ = &mut env_mut;
+    catch_unwind(AssertUnwindSafe(|| {
         let perms = get_partner_permissions_internal();
         let json = serde_json::to_string(&perms).unwrap_or_default();
-        match env_mut.new_string(json) {
+        match env.new_string(json) {
             Ok(s) => s.into_raw(),
-            Err(_) => std::ptr::null_mut() as jstring,
+            Err(_) => std::ptr::null_mut(),
         }
-    })).unwrap_or(std::ptr::null_mut() as jstring)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_bloom_ffi_RustBridge_generate_1filtered_1payload(
-    env: JNIEnv,
-    _class: JClass,
-    last_updated: i64,
-    birth_control_json: JString,
-    entries_json: JString,
-    partner_id: JString,
-    shared_key_base64: JString,
-) -> jbyteArray {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut env_mut = env; let _ = &mut env_mut; #[allow(unused_mut)] let _ = &mut env_mut;
-        let bc_str: Option<String> = if !birth_control_json.is_null() {
-            match jstring_to_bounded_string(&mut env_mut, &birth_control_json) {
-                Ok(s) => Some(s),
-                Err(_) => return std::ptr::null_mut() as jbyteArray,
-            }
-        } else {
-            None
-        };
-        let entries_str = match jstring_to_bounded_string(&mut env_mut, &entries_json) {
-            Ok(s) => s,
-            Err(_) => return std::ptr::null_mut() as jbyteArray,
-        };
-        let id_str = match jstring_to_bounded_string(&mut env_mut, &partner_id) {
-            Ok(s) => s,
-            Err(_) => return std::ptr::null_mut() as jbyteArray,
-        };
-        let key_str = match jstring_to_bounded_string(&mut env_mut, &shared_key_base64) {
-            Ok(s) => Zeroizing::new(s),
-            Err(_) => return std::ptr::null_mut() as jbyteArray,
-        };
-        let result = generate_filtered_payload_internal(last_updated, bc_str, entries_str, &id_str, &key_str);
-        match env_mut.byte_array_from_slice(&result) {
-            Ok(arr) => arr.into_raw(),
-            Err(_) => std::ptr::null_mut() as jbyteArray,
-        }
-    })).unwrap_or(std::ptr::null_mut() as jbyteArray)
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_bloom_ffi_RustBridge_decrypt_1payload(
-    env: JNIEnv,
-    _class: JClass,
-    encrypted_data: JByteArray,
-    partner_id: JString,
-    shared_key_base64: JString,
-) -> jstring {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut env_mut = env; let _ = &mut env_mut; #[allow(unused_mut)] let _ = &mut env_mut;
-        let data_bytes = match jbytearray_to_bounded_vec(&env_mut, &encrypted_data) {
-            Ok(v) => v,
-            Err(_) => return std::ptr::null_mut() as jstring,
-        };
-        let id_str = match jstring_to_bounded_string(&mut env_mut, &partner_id) {
-            Ok(s) => s,
-            Err(_) => return std::ptr::null_mut() as jstring,
-        };
-        let key_str = match jstring_to_bounded_string(&mut env_mut, &shared_key_base64) {
-            Ok(s) => Zeroizing::new(s),
-            Err(_) => return std::ptr::null_mut() as jstring,
-        };
-        let secret_key = Zeroizing::new(general_purpose::STANDARD.decode(&*key_str).unwrap_or_default());
-        let result = Zeroizing::new(decrypt_payload_internal(&data_bytes, &id_str, &secret_key).unwrap_or_default());
-        match env_mut.new_string(&*result) {
-            Ok(s) => s.into_raw(),
-            Err(_) => std::ptr::null_mut() as jstring,
-        }
-    })).unwrap_or(std::ptr::null_mut() as jstring)
-}
-
-#[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
 pub extern "system" fn Java_com_bloom_ffi_RustBridge_generate_1random_1key(
     env: JNIEnv,
     _class: JClass,
 ) -> jbyteArray {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut env_mut = env; let _ = &mut env_mut; #[allow(unused_mut)] let _ = &mut env_mut;
+    catch_unwind(AssertUnwindSafe(|| {
         let key = generate_random_key_internal();
-        match env_mut.byte_array_from_slice(&key) {
+        match env.byte_array_from_slice(&key) {
             Ok(arr) => arr.into_raw(),
-            Err(_) => std::ptr::null_mut() as jbyteArray,
+            Err(_) => std::ptr::null_mut(),
         }
-    })).unwrap_or(std::ptr::null_mut() as jbyteArray)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
 pub extern "system" fn Java_com_bloom_ffi_RustBridge_calculateNextCycleNative(
     env: JNIEnv,
     _class: JClass,
@@ -338,42 +308,26 @@ pub extern "system" fn Java_com_bloom_ffi_RustBridge_calculateNextCycleNative(
     })
 }
 
-fn run_sync_crypto_jni(
-    env: JNIEnv,
-    data_json: JString,
-    shared_key_base64: JString,
-    transform_fn: impl Fn(&str, &str) -> String,
-) -> jstring {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut env_mut = env; let _ = &mut env_mut; #[allow(unused_mut)] let _ = &mut env_mut;
-        let data = match jstring_to_bounded_string(&mut env_mut, &data_json) {
-            Ok(s) => Zeroizing::new(s),
-            Err(_) => return std::ptr::null_mut() as jstring,
-        };
-        let key = match jstring_to_bounded_string(&mut env_mut, &shared_key_base64) {
-            Ok(s) => Zeroizing::new(s),
-            Err(_) => return std::ptr::null_mut() as jstring,
-        };
-        let result = transform_fn(&data, &key);
-        match env_mut.new_string(result) {
-            Ok(s) => s.into_raw(),
-            Err(_) => std::ptr::null_mut() as jstring,
-        }
-    })).unwrap_or(std::ptr::null_mut() as jstring)
-}
-
 #[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
 pub extern "system" fn Java_com_bloom_ffi_RustBridge_encrypt_1for_1sync(
-    env: JNIEnv, _class: JClass, payload_json: JString, shared_key_base64: JString,
+    env: JNIEnv,
+    _class: JClass,
+    payload_json: JString,
+    shared_key_base64: JString,
 ) -> jstring {
     run_sync_crypto_jni(env, payload_json, shared_key_base64, |p, k| {
-        encrypt_for_sync_internal(p, k).unwrap_or_default()
+        Zeroizing::new(encrypt_for_sync_internal(p, k).unwrap_or_default())
     })
 }
 
 #[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
 pub extern "system" fn Java_com_bloom_ffi_RustBridge_decrypt_1from_1sync(
-    env: JNIEnv, _class: JClass, encrypted_base64: JString, shared_key_base64: JString,
+    env: JNIEnv,
+    _class: JClass,
+    encrypted_base64: JString,
+    shared_key_base64: JString,
 ) -> jstring {
     run_sync_crypto_jni(env, encrypted_base64, shared_key_base64, |e, k| {
         decrypt_from_sync_internal(e, k).unwrap_or_default()

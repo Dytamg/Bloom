@@ -23,9 +23,6 @@ setBirthControlWithReminder:
 INSERT OR REPLACE INTO BirthControl(id, type, reminderTime, isActive)
 VALUES (1, ?, ?, ?);
 
-deactivateBirthControl:
-UPDATE BirthControl SET isActive = 0 WHERE id = 1;
-
 getBirthControl:
 SELECT * FROM BirthControl WHERE id = 1;
 
@@ -73,6 +70,9 @@ SELECT * FROM PregnancyTest ORDER BY date DESC;
 deletePregnancyTest:
 DELETE FROM PregnancyTest WHERE id = ?;
 
+deletePregnancyTestByDate:
+DELETE FROM PregnancyTest WHERE date = ?;
+
 deleteAllPregnancyTests:
 DELETE FROM PregnancyTest;
 
@@ -80,14 +80,11 @@ insertReminder:
 INSERT OR REPLACE INTO Reminder(type, frequency, timeOfDay, nextDate, isActive)
 VALUES (?, ?, ?, ?, ?);
 
-getRemindersByType:
-SELECT * FROM Reminder WHERE type = ?;
+updateReminderActive:
+UPDATE Reminder SET isActive = ? WHERE id = ?;
 
 selectAllReminders:
 SELECT * FROM Reminder;
-
-updateReminderState:
-UPDATE Reminder SET isActive = ? WHERE id = ?;
 
 deleteReminder:
 DELETE FROM Reminder WHERE id = ?;

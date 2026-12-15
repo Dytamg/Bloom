@@ -54,9 +54,7 @@
     *** INSTANCE;
 }
 
-# Explicit application serializable domain models (BirthControlInfo, SyncEntry, SyncModels, Tracker models)
--keep class com.bloom.ui.BirthControlInfo { *; }
--keep class com.bloom.ui.BirthControlInfo$** { *; }
+# Explicit application serializable domain models (SyncEntry, SyncModels, Tracker models)
 -keep class com.bloom.sync.** { *; }
 -keep class com.bloom.tracker.** { *; }
 

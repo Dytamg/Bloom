@@ -7,38 +7,63 @@ pub struct CyclePrediction {
     pub is_irregular: bool,
 }
 
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn round_to_u32_clamped(value: f64, min: f64, max: f64) -> u32 {
+    value.round().clamp(min, max) as u32
+}
+
+fn count_to_f64(count: usize) -> f64 {
+    f64::from(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+/// Computes the median of a non-empty mutable slice in `O(n)` expected time.
+fn compute_median_in_place(values: &mut [f64]) -> f64 {
+    let len = values.len();
+    if len == 0 {
+        return 0.0;
+    }
+    let mid = len / 2;
+    let (left, &mut upper, _) = values.select_nth_unstable_by(mid, f64::total_cmp);
+    if len.is_multiple_of(2) {
+        let lower = left
+            .iter()
+            .copied()
+            .max_by(f64::total_cmp)
+            .unwrap_or(upper);
+        f64::midpoint(lower, upper)
+    } else {
+        upper
+    }
+}
+
 /// Computes the physiological single-cycle anchor: median of `21..=45` intervals, else `28.5`.
 fn compute_anchor(raw_lengths: &[u32]) -> f64 {
     let mut vals: Vec<f64> = raw_lengths
         .iter()
         .copied()
         .filter(|&x| (21..=45).contains(&x))
-        .map(|x| x as f64)
+        .map(f64::from)
         .collect();
     if vals.is_empty() {
         return 28.5;
     }
-    vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    compute_median(&vals)
+    compute_median_in_place(&mut vals)
 }
 
 /// Checks whether a gap `g > 45` matches `k in 2..=6` skipped cycles near `anchor`.
 fn match_adherence_gap(gap: u32, anchor: f64) -> Option<(u32, f64)> {
     let mut best: Option<(f64, f64)> = None;
     for k in 2..=6 {
-        let per = gap as f64 / k as f64;
+        let per = f64::from(gap) / f64::from(k);
         let diff = (per - anchor).abs();
         if diff <= 5.5 && (21.0..=40.0).contains(&per) {
-            let is_better = match best {
-                None => true,
-                Some((_, best_diff)) => diff < best_diff,
-            };
+            let is_better = best.is_none_or(|(_, best_diff)| diff < best_diff);
             if is_better {
                 best = Some((per, diff));
             }
         }
     }
-    best.map(|(per, diff)| (per.round() as u32, diff))
+    best.map(|(per, diff)| (round_to_u32_clamped(per, 21.0, 40.0), diff))
 }
 
 /// Classifies a gap `> 45` days as a tracking artifact or genuine oligomenorrhea (`46..=90`).
@@ -50,10 +75,7 @@ fn classify_long_gap(
     best_inferred: &mut Option<(u32, f64)>,
 ) {
     if let Some((inferred, diff)) = match_adherence_gap(gap, anchor) {
-        let is_better = match *best_inferred {
-            None => true,
-            Some((_, best_diff)) => diff < best_diff,
-        };
+        let is_better = best_inferred.is_none_or(|(_, best_diff)| diff < best_diff);
         if !has_normal && is_better {
             *best_inferred = Some((inferred, diff));
         }
@@ -62,8 +84,9 @@ fn classify_long_gap(
     }
 }
 
-/// Filters out missed-log adherence gaps (*Li & Urteaga, JAMIA 2022*) while keeping genuine
+/// Filters out missed-log adherence gaps (Li & Urteaga, JAMIA 2022) while keeping genuine
 /// normal (`18..=45`) and oligomenorrhea (`46..=90`) intervals intact.
+#[must_use]
 pub fn filter_adherence_gaps(raw_lengths: &[u32]) -> Vec<u32> {
     let anchor = compute_anchor(raw_lengths);
     let has_normal = raw_lengths.iter().any(|&x| (18..=45).contains(&x));
@@ -85,20 +108,6 @@ pub fn filter_adherence_gaps(raw_lengths: &[u32]) -> Vec<u32> {
     kept
 }
 
-/// Computes the median of a slice of already-sorted floating-point values.
-fn compute_median(sorted_values: &[f64]) -> f64 {
-    let len = sorted_values.len();
-    if len == 0 {
-        return 0.0;
-    }
-    let mid = len / 2;
-    if len.is_multiple_of(2) {
-        (sorted_values[mid - 1] + sorted_values[mid]) / 2.0
-    } else {
-        sorted_values[mid]
-    }
-}
-
 /// Computes an Empirical Bayes Normal-Normal conjugate prediction when fewer than 3 cycles exist.
 fn predict_short_history(historical_lengths: &[u32]) -> CyclePrediction {
     const PRIOR_MEAN: f64 = 28.5;
@@ -106,12 +115,12 @@ fn predict_short_history(historical_lengths: &[u32]) -> CyclePrediction {
     const NOISE_VAR: f64 = 6.76;
 
     let count = historical_lengths.len();
-    let n = count as f64;
-    let sum: f64 = historical_lengths.iter().map(|&x| x as f64).sum();
+    let n = count_to_f64(count);
+    let sum: f64 = historical_lengths.iter().copied().map(f64::from).sum();
     let sample_mean = sum / n;
-    let posterior = (PRIOR_VAR * n * sample_mean + NOISE_VAR * PRIOR_MEAN)
-        / (PRIOR_VAR * n + NOISE_VAR);
-    let estimated = (posterior.round() as u32).clamp(21, 45);
+    let posterior =
+        (PRIOR_VAR * n * sample_mean + NOISE_VAR * PRIOR_MEAN) / (PRIOR_VAR * n + NOISE_VAR);
+    let estimated = round_to_u32_clamped(posterior, 21.0, 45.0);
     let max = *historical_lengths.iter().max().unwrap_or(&28);
     let min = *historical_lengths.iter().min().unwrap_or(&28);
     let variance_days = if count == 2 {
@@ -126,29 +135,32 @@ fn predict_short_history(historical_lengths: &[u32]) -> CyclePrediction {
     }
 }
 
-/// Computes the sample median and Median Absolute Deviation (MAD) for cycle lengths.
+/// Computes the sample median and Median Absolute Deviation (MAD) in `O(n)` with one allocation.
 fn compute_median_and_mad(historical_lengths: &[u32]) -> (f64, f64) {
-    let mut sorted: Vec<f64> = historical_lengths.iter().map(|&x| x as f64).collect();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let median = compute_median(&sorted);
-
-    let mut abs_deviations: Vec<f64> = sorted.iter().map(|&x| (x - median).abs()).collect();
-    abs_deviations.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let mad = compute_median(&abs_deviations);
+    let mut vals: Vec<f64> = historical_lengths.iter().copied().map(f64::from).collect();
+    let median = compute_median_in_place(&mut vals);
+    for v in &mut vals {
+        *v = (*v - median).abs();
+    }
+    let mad = compute_median_in_place(&mut vals);
     (median, mad)
 }
 
 /// Computes an Exponential Moving Average (EMA) with MAD-based Winsorization bounds.
 fn compute_winsorized_ema(historical_lengths: &[u32], median: f64, mad: f64) -> f64 {
     let mad_std_dev = mad * 1.4826;
-    let threshold = if mad_std_dev > 2.0 { mad_std_dev * 2.0 } else { 4.0 };
+    let threshold = if mad_std_dev > 2.0 {
+        mad_std_dev * 2.0
+    } else {
+        4.0
+    };
     let lower_bound = (median - threshold).max(15.0);
     let upper_bound = (median + threshold).min(90.0).max(lower_bound);
 
     let alpha = 0.45;
-    let mut ema = (historical_lengths[0] as f64).clamp(lower_bound, upper_bound);
+    let mut ema = f64::from(historical_lengths[0]).clamp(lower_bound, upper_bound);
     for &len in historical_lengths.iter().skip(1) {
-        let clipped_len = (len as f64).clamp(lower_bound, upper_bound);
+        let clipped_len = f64::from(len).clamp(lower_bound, upper_bound);
         ema = (alpha * clipped_len) + ((1.0 - alpha) * ema);
     }
     ema
@@ -156,12 +168,12 @@ fn compute_winsorized_ema(historical_lengths: &[u32], median: f64, mad: f64) -> 
 
 /// Computes robust EMA + MAD cycle prediction for `>= 3` filtered cycles.
 fn predict_long_history(filtered: &[u32]) -> CyclePrediction {
-    let n = filtered.len() as f64;
-    let mean = filtered.iter().map(|&x| x as f64).sum::<f64>() / n;
+    let n = count_to_f64(filtered.len());
+    let mean = filtered.iter().copied().map(f64::from).sum::<f64>() / n;
     let variance = filtered
         .iter()
         .map(|&x| {
-            let diff = (x as f64) - mean;
+            let diff = f64::from(x) - mean;
             diff * diff
         })
         .sum::<f64>()
@@ -170,7 +182,7 @@ fn predict_long_history(filtered: &[u32]) -> CyclePrediction {
     let dispersion_index = if mean > 0.0 { variance / mean } else { 0.0 };
 
     let (median, mad) = compute_median_and_mad(filtered);
-    let variance_days = (mad * 1.4826).round().clamp(0.0, 7.0) as u32;
+    let variance_days = round_to_u32_clamped(mad * 1.4826, 0.0, 7.0);
     let is_irregular = variance_days >= 6 || dispersion_index > 1.5 || std_dev > 7.0;
     let ema = compute_winsorized_ema(filtered, median, mad);
 
@@ -181,7 +193,7 @@ fn predict_long_history(filtered: &[u32]) -> CyclePrediction {
     };
 
     CyclePrediction {
-        estimated_length_days: prediction.round().clamp(15.0, 90.0) as u32,
+        estimated_length_days: round_to_u32_clamped(prediction, 15.0, 90.0),
         variance_days,
         is_irregular,
     }
@@ -189,6 +201,7 @@ fn predict_long_history(filtered: &[u32]) -> CyclePrediction {
 
 /// Implements a robust statistical engine combining adherence-gap filtering,
 /// Empirical Bayes cold-start shrinkage, Winsorized EMA, and MAD dispersion.
+#[must_use]
 pub fn predict_irregular_cycle(historical_lengths: &[u32]) -> CyclePrediction {
     let filtered = filter_adherence_gaps(historical_lengths);
     if filtered.is_empty() {
@@ -234,6 +247,28 @@ mod tests {
         let two_varied = predict_irregular_cycle(&[22, 35]);
         assert!(two_varied.is_irregular);
         assert_eq!(two_varied.variance_days, 6);
+    }
+
+    #[test]
+    fn test_filter_adherence_gaps_exact_boundaries() {
+        assert!(filter_adherence_gaps(&[17]).is_empty());
+        assert_eq!(filter_adherence_gaps(&[18]), vec![18]);
+        assert_eq!(filter_adherence_gaps(&[45]), vec![45]);
+        assert_eq!(filter_adherence_gaps(&[34, 46, 35]), vec![34, 46, 35]);
+        assert_eq!(filter_adherence_gaps(&[42, 90, 44]), vec![42, 90, 44]);
+        assert_eq!(filter_adherence_gaps(&[42, 91, 44]), vec![42, 44]);
+        assert_eq!(filter_adherence_gaps(&[91]), vec![30]);
+        assert!(filter_adherence_gaps(&[241]).is_empty());
+    }
+
+    #[test]
+    fn test_compute_median_in_place_odd_and_even() {
+        assert!((compute_median_in_place(&mut []) - 0.0).abs() < f64::EPSILON);
+        assert!((compute_median_in_place(&mut [42.0]) - 42.0).abs() < f64::EPSILON);
+        assert!((compute_median_in_place(&mut [31.0, 27.0, 29.0]) - 29.0).abs() < f64::EPSILON);
+        assert!(
+            (compute_median_in_place(&mut [35.0, 21.0, 29.0, 25.0]) - 27.0).abs() < f64::EPSILON
+        );
     }
 
     #[test]

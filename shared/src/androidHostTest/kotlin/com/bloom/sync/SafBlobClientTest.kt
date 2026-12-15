@@ -94,14 +94,6 @@ class SafBlobClientTest {
     }
 
     @Test
-    fun testDeleteSyncBlobGracefulHandling() {
-        val result = runCatching {
-            deleteSafUriSafely(null)
-        }
-        assertEquals(true, result.isSuccess)
-    }
-
-    @Test
     fun testUploadAndPullPreconditionsWithoutUserId_pureSafMode() {
         val safUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fsync.bloom"
         assertEquals(

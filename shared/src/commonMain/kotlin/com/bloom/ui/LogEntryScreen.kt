@@ -468,7 +468,7 @@ fun CustomDateRangePickerDialog(
     )
 
     val offset = pagerState.currentPage - initialPage
-    val totalMonths = startDate.year * 12 + (startDate.monthNumber - 1) + offset
+    val totalMonths = startDate.year * 12 + (startDate.month.number - 1) + offset
     val dispYear = totalMonths / 12
     val dispMonth = (totalMonths % 12) + 1
 
@@ -487,10 +487,10 @@ fun CustomDateRangePickerDialog(
             Column {
                 Text("Select dates", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
                 Spacer(Modifier.height(4.dp))
-                val sStr = selStart?.let { "${it.month.name.take(3)} ${it.dayOfMonth}, ${it.year}" } ?: "Start"
+                val sStr = selStart?.let { "${it.month.name.take(3)} ${it.day}, ${it.year}" } ?: "Start"
                 val curEnd = selEnd
                 val curStart = selStart
-                val eStr = if (curEnd != null) "${curEnd.month.name.take(3)} ${curEnd.dayOfMonth}, ${curEnd.year}" else if (curStart != null) "${curStart.month.name.take(3)} ${curStart.dayOfMonth}, ${curStart.year}" else "End"
+                val eStr = if (curEnd != null) "${curEnd.month.name.take(3)} ${curEnd.day}, ${curEnd.year}" else if (curStart != null) "${curStart.month.name.take(3)} ${curStart.day}, ${curStart.year}" else "End"
                 Text("$sStr - $eStr", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = periodColor)
             }
         },
@@ -533,7 +533,7 @@ fun CustomDateRangePickerDialog(
                     modifier = Modifier.fillMaxWidth().height(240.dp)
                 ) { page ->
                     val pageOffset = page - initialPage
-                    val pageTotalMonths = startDate.year * 12 + (startDate.monthNumber - 1) + pageOffset
+                    val pageTotalMonths = startDate.year * 12 + (startDate.month.number - 1) + pageOffset
                     val pYear = pageTotalMonths / 12
                     val pMonth = (pageTotalMonths % 12) + 1
 

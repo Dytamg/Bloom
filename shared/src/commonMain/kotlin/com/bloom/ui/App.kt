@@ -9,6 +9,8 @@ import app.cash.sqldelight.coroutines.mapToList
 import app.cash.sqldelight.coroutines.mapToOneOrNull
 import app.cash.sqldelight.db.SqlDriver
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -38,7 +40,6 @@ import com.bloom.db.PregnancyTest
 import com.bloom.ffi.RustBridge
 import com.bloom.tracker.CycleTracker
 import com.bloom.db.CycleEntry
-import com.bloom.ui.components.saveOrUpdatePregnancyTest
 import com.bloom.storage.SecureStorageManager
 import com.bloom.auth.SessionManager
 import com.bloom.auth.SessionState
@@ -147,6 +148,7 @@ private fun performFullSessionReset(
     rustBridge: RustBridge,
     onProviderModeChanged: (SyncProviderMode) -> Unit,
     cycleQueries: com.bloom.db.CycleQueries,
+    flushScope: CoroutineScope,
     onOnboardingStageChange: (OnboardingStage) -> Unit,
     onScreenChange: (Screen) -> Unit,
     onShowLogScreenChange: (Boolean) -> Unit,
@@ -159,10 +161,14 @@ private fun performFullSessionReset(
     storage.saveSafFileUri(null)
     rustBridge.savePartnerPermissions(com.bloom.sync.PartnerPermissions())
     onProviderModeChanged(SyncProviderMode.SAF_FILE)
-    cycleQueries.deleteAllEntries()
-    cycleQueries.deleteAllPregnancyTests()
-    cycleQueries.deleteAllReminders()
-    cycleQueries.deleteBirthControl()
+    flushScope.launch {
+        cycleQueries.transaction {
+            cycleQueries.deleteAllEntries()
+            cycleQueries.deleteAllPregnancyTests()
+            cycleQueries.deleteAllReminders()
+            cycleQueries.deleteBirthControl()
+        }
+    }
     onShowLogScreenChange(false)
     onScreenChange(Screen.Home)
     onOnboardingStageChange(OnboardingStage.Welcome)
@@ -170,11 +176,13 @@ private fun performFullSessionReset(
 }
 
 private fun isOwnerSyncMode(storage: SecureStorageManager): Boolean {
-    return when (storage.getSyncRole()) {
-        SyncRole.OWNER -> true
-        SyncRole.PARTNER -> false
-        SyncRole.NONE -> storage.getUserId() != null && storage.getTargetSyncId().isNullOrEmpty()
-    }
+    return com.bloom.sync.SyncRoleResolver.isOwnerMode(
+        role = storage.getSyncRole(),
+        targetSyncId = storage.getTargetSyncId(),
+        userId = storage.getUserId(),
+        safFileUri = storage.getSafFileUri(),
+        recoverySafUri = storage.getRecoverySafUri()
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -195,9 +203,10 @@ fun App(
 
     val cycleQueries = database.cycleQueries
     val coroutineScope = rememberCoroutineScope { GlobalExceptionHandler }
+    val flushScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
     val cycleTracker = remember(rustBridge, cycleQueries, coroutineScope, storage) { 
         CycleTracker(rustBridge, cycleQueries, coroutineScope).apply {
-            isReadOnlyMode = { !storage.getTargetSyncId().isNullOrEmpty() && storage.getUserId().isNullOrEmpty() }
+            isReadOnlyMode = { !isOwnerSyncMode(storage) }
         }
     }
 
@@ -243,7 +252,7 @@ fun App(
                 val currentState = sessionManager.state.value
                 if (!storage.isAuthFlowActive() && currentState is SessionState.Unlocked && !currentState.isPartner) {
                     currentSyncManager?.let { manager ->
-                        manager.scope.launch {
+                        flushScope.launch {
                             manager.flushPendingChanges()
                         }
                     }
@@ -320,6 +329,10 @@ fun App(
         if (isInitializing) kotlinx.coroutines.flow.flowOf(emptyList())
         else cycleQueries.selectAllPregnancyTests().asFlow().mapToList(Dispatchers.IO)
     }.collectAsState(initial = emptyList())
+    val allReminders by remember(isInitializing) {
+        if (isInitializing) kotlinx.coroutines.flow.flowOf(emptyList())
+        else cycleQueries.selectAllReminders().asFlow().mapToList(Dispatchers.IO)
+    }.collectAsState(initial = emptyList())
     var triggerStepUpAuth by remember { mutableStateOf(0) }
     var stepUpFallbackTrigger by remember { mutableStateOf(0) }
     var retryTrigger by remember { mutableStateOf(0) }
@@ -370,7 +383,7 @@ fun App(
             val currentState = sessionManager.state.value
             if (currentState is SessionState.Unlocked && !currentState.isPartner) {
                 currentSyncManager?.let { manager ->
-                    manager.scope.launch {
+                    flushScope.launch {
                         manager.flushPendingChanges()
                     }
                 }
@@ -438,7 +451,9 @@ fun App(
                     latestEntries = latestEntries,
                     birthControl = birthControl,
                     pregnancyTests = allPregnancyTests,
+                    allReminders = allReminders,
                     cycleTracker = cycleTracker,
+                    flushScope = flushScope,
                     userId = if (sessionState is SessionState.Unlocked) {
                         val unlocked = sessionState as SessionState.Unlocked
                         if (unlocked.isPartner) storage.getTargetSyncId() ?: "" else storage.getUserId() ?: ""
@@ -470,6 +485,13 @@ fun App(
 }
 
 @Composable
+fun BloomStartupLoadingSurface() {
+    CompositionLocalProvider(LocalAppColors provides DefaultThemeColors) {
+        SplashScreen()
+    }
+}
+
+@Composable
 fun SplashScreen() {
     val colors = LocalAppColors.current
     Box(modifier = Modifier.fillMaxSize().background(colors.background), contentAlignment = Alignment.Center) {
@@ -497,7 +519,9 @@ fun AppContent(
     latestEntries: List<CycleEntry>,
     birthControl: com.bloom.db.BirthControl?,
     pregnancyTests: List<PregnancyTest> = emptyList(),
+    allReminders: List<com.bloom.db.Reminder> = emptyList(),
     cycleTracker: CycleTracker,
+    flushScope: CoroutineScope,
     userId: String,
     storage: SecureStorageManager,
     rustBridge: RustBridge,
@@ -520,6 +544,56 @@ fun AppContent(
     var showStepUpPinScreen by remember { mutableStateOf(false) }
     var stepUpFailedAttempts by remember { mutableStateOf(storage.getFailedPinAttempts()) }
     var stepUpLockedUntil by remember { mutableStateOf(storage.getPinLockoutUntil()) }
+    val partnerRevoked by (syncManager?.partnerRevoked ?: remember { kotlinx.coroutines.flow.MutableStateFlow(false) }).collectAsState()
+    var showPartnerRevokedDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(partnerRevoked, sessionState) {
+        if (partnerRevoked && sessionState is SessionState.Unlocked && sessionState.isPartner) {
+            showPartnerRevokedDialog = true
+            performFullSessionReset(
+                backgroundSyncScheduler = backgroundSyncScheduler,
+                storage = storage,
+                rustBridge = rustBridge,
+                onProviderModeChanged = onProviderModeChanged,
+                cycleQueries = cycleQueries,
+                flushScope = flushScope,
+                onOnboardingStageChange = onOnboardingStageChange,
+                onScreenChange = onScreenChange,
+                onShowLogScreenChange = onShowLogScreenChange,
+                sessionManager = sessionManager
+            )
+            syncManager?.clearSyncStatus()
+        }
+    }
+
+    if (showPartnerRevokedDialog) {
+        AlertDialog(
+            onDismissRequest = { showPartnerRevokedDialog = false },
+            containerColor = appColors.surface,
+            title = { Text(AppStrings.get("partner_revoked_title"), fontWeight = FontWeight.Bold) },
+            text = { Text(AppStrings.get("partner_revoked_body")) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showPartnerRevokedDialog = false
+                        onOnboardingStageChange(OnboardingStage.ConnectPartner)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(AppStrings.get("partner_revoked_connect_btn"), color = appColors.primary)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showPartnerRevokedDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(AppStrings.get("stop_sharing_dismiss_btn"))
+                }
+            }
+        )
+    }
+
     LaunchedEffect(stepUpFallbackTrigger) {
         if (stepUpFallbackTrigger > 0) {
             showStepUpPinScreen = true
@@ -667,6 +741,7 @@ fun AppContent(
                         rustBridge = rustBridge,
                         onProviderModeChanged = onProviderModeChanged,
                         cycleQueries = cycleQueries,
+                        flushScope = flushScope,
                         onOnboardingStageChange = onOnboardingStageChange,
                         onScreenChange = onScreenChange,
                         onShowLogScreenChange = onShowLogScreenChange,
@@ -676,13 +751,22 @@ fun AppContent(
             )
         }
         is SessionState.Unlocked -> {
-            LaunchedEffect(cycleQueries) {
-                cycleQueries.selectAllEntries().asFlow().collect {
+            LaunchedEffect(cycleQueries, syncManager) {
+                val flows = buildList {
+                    add(cycleQueries.selectAllEntries().asFlow().map { Unit })
+                    add(cycleQueries.getBirthControl().asFlow().map { Unit })
+                    add(cycleQueries.selectAllPregnancyTests().asFlow().map { Unit })
+                    add(cycleQueries.selectAllReminders().asFlow().map { Unit })
+                    if (syncManager != null) {
+                        add(syncManager.lastSuccessfulSyncWallclock.map { Unit })
+                    }
+                }
+                merge(*flows.toTypedArray()).collect {
                     kotlinx.coroutines.yield()
                     onIncrementPermsVersion()
                 }
             }
-            val partnerPerms = remember(currentScreen, latestEntries, permsVersion) {
+            val partnerPerms = remember(currentScreen, latestEntries, birthControl, pregnancyTests, permsVersion) {
                 rustBridge.getPartnerPermissions()
             }
 
@@ -812,6 +896,7 @@ fun AppContent(
                                 val showCalendarTab = partnerPerms.shareCyclePhase ||
                                     partnerPerms.shareFlowIntensity ||
                                     partnerPerms.shareSymptomsMoods ||
+                                    partnerPerms.shareNotes ||
                                     partnerPerms.shareSexualActivity ||
                                     partnerPerms.sharePregnancyTests
                                 if (showCalendarTab) {
@@ -938,7 +1023,7 @@ fun AppContent(
                                 isError = safOwnerWriteError != null,
                                 isOwner = isOwner,
                                 onReconnect = { safActions.openSyncFile() },
-                                onCreateNew = { safActions.createSyncFile("Bloom-sync.bloom") },
+                                onCreateNew = { safActions.createSyncFile("bloom_partner_sync.bloom") },
                                 onDismiss = {
                                     safOwnerWriteError = null
                                     safBannerDismissed = true
@@ -1127,6 +1212,7 @@ fun AppContent(
                                     val hasCalPerms = partnerPerms.shareCyclePhase ||
                                         partnerPerms.shareFlowIntensity ||
                                         partnerPerms.shareSymptomsMoods ||
+                                        partnerPerms.shareNotes ||
                                         partnerPerms.shareSexualActivity ||
                                         partnerPerms.sharePregnancyTests
                                     if (state.isPartner && !hasCalPerms) {
@@ -1150,12 +1236,17 @@ fun AppContent(
                                             pregnancyTests = visiblePregnancyTests,
                                             onSavePregnancyTest = { existing, date, res ->
                                                 if (!state.isPartner) {
-                                                    saveOrUpdatePregnancyTest(cycleQueries, existing, date, res)
+                                                    cycleTracker.savePregnancyTest(
+                                                        date = date,
+                                                        result = res,
+                                                        notes = null,
+                                                        existingDate = existing?.date
+                                                    )
                                                 }
                                             },
                                             onDeletePregnancyTest = { test ->
                                                 if (!state.isPartner) {
-                                                    cycleQueries.deletePregnancyTest(test.id)
+                                                    cycleTracker.deletePregnancyTest(test.date)
                                                 }
                                             }
                                         )
@@ -1171,22 +1262,23 @@ fun AppContent(
                                             currentMethod = birthControl?.takeIf { it.isActive != false && !it.type.equals("None", ignoreCase = true) }?.type,
                                             onMethodSelected = if (state.isPartner) { {} } else { { type ->
                                                 if (type.equals("None", ignoreCase = true)) {
-                                                    cycleQueries.setBirthControlWithReminder("None", null, false)
+                                                    cycleTracker.saveBirthControl("None", null, false)
                                                 } else {
-                                                    cycleQueries.setBirthControl(type, true)
+                                                    cycleTracker.saveBirthControl(type, null, true)
                                                 }
-                                                cycleQueries.selectAllReminders().executeAsList()
-                                                    .filter { it.type != "Pregnancy Test" }
+                                                allReminders
+                                                    .filter { !it.type.replace(" ", "").equals("PregnancyTest", ignoreCase = true) }
                                                     .forEach { reminder ->
                                                         notificationScheduler.cancelNotification(
                                                             com.bloom.notifications.reminderNotificationId(reminder.type, reminder.frequency)
                                                         )
-                                                        cycleQueries.deleteReminder(reminder.id)
+                                                        cycleTracker.deleteReminder(reminder.id)
                                                     }
                                             } },
                                             isPartner = state.isPartner,
                                             partnerPerms = partnerPerms,
                                             queries = cycleQueries,
+                                            cycleTracker = cycleTracker,
                                             notificationScheduler = notificationScheduler
                                         )
                                     }
@@ -1236,6 +1328,7 @@ fun AppContent(
                                             rustBridge = rustBridge,
                                             onProviderModeChanged = onProviderModeChanged,
                                             cycleQueries = cycleQueries,
+                                            flushScope = flushScope,
                                             onOnboardingStageChange = onOnboardingStageChange,
                                             onScreenChange = onScreenChange,
                                             onShowLogScreenChange = onShowLogScreenChange,
