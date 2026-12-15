@@ -249,9 +249,9 @@ mod tests {
     #[test]
     fn test_pin_hash_and_verify_rejects_empty_pin_short_salt_and_corrupt_phc() {
         let _lock = TEST_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert!(generate_pin_hash_internal("").is_empty());
+        assert_eq!(generate_pin_hash_internal(""), Vec::<u8>::new());
         let valid_hash = generate_pin_hash_internal("123456");
-        assert!(!valid_hash.is_empty());
+        assert_ne!(valid_hash, Vec::<u8>::new());
 
         let valid_salt = b"valid_16_byte_salt";
         assert!(!verify_and_unlock_internal(&valid_hash, "", valid_salt));
@@ -349,7 +349,7 @@ mod tests {
         let oversized = "X".repeat(MAX_JNI_INPUT_BYTES + 1);
         let oversized_bytes = vec![0u8; MAX_JNI_INPUT_BYTES + 25];
 
-        assert!(encrypt_data(&oversized, "partner_1", &key).is_empty());
+        assert_eq!(encrypt_data(&oversized, "partner_1", &key), Vec::<u8>::new());
         assert!(decrypt_payload_internal(&oversized_bytes, "partner_1", &key).is_none());
         assert!(encrypt_for_sync_internal(&oversized, &key_b64).is_none());
         assert!(decrypt_from_sync_internal(&oversized, &key_b64).is_none());

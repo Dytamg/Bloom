@@ -251,14 +251,14 @@ mod tests {
 
     #[test]
     fn test_filter_adherence_gaps_exact_boundaries() {
-        assert!(filter_adherence_gaps(&[17]).is_empty());
+        assert_eq!(filter_adherence_gaps(&[17]), Vec::<u32>::new());
         assert_eq!(filter_adherence_gaps(&[18]), vec![18]);
         assert_eq!(filter_adherence_gaps(&[45]), vec![45]);
         assert_eq!(filter_adherence_gaps(&[34, 46, 35]), vec![34, 46, 35]);
         assert_eq!(filter_adherence_gaps(&[42, 90, 44]), vec![42, 90, 44]);
         assert_eq!(filter_adherence_gaps(&[42, 91, 44]), vec![42, 44]);
         assert_eq!(filter_adherence_gaps(&[91]), vec![30]);
-        assert!(filter_adherence_gaps(&[241]).is_empty());
+        assert_eq!(filter_adherence_gaps(&[241]), Vec::<u32>::new());
     }
 
     #[test]

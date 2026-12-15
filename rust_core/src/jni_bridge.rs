@@ -144,10 +144,10 @@ pub extern "system" fn Java_com_bloom_ffi_RustBridge_generate_1pin_1hash(
     pin: JByteArray,
 ) -> jbyteArray {
     with_jni_bytes_io(env, pin, |_env, pin_bytes| {
-        let hash = std::str::from_utf8(pin_bytes)
-            .map(generate_pin_hash_internal)
-            .unwrap_or_default();
-        Zeroizing::new(hash)
+        let Ok(pin_str) = std::str::from_utf8(pin_bytes) else {
+            return Zeroizing::new(Vec::new());
+        };
+        Zeroizing::new(generate_pin_hash_internal(pin_str))
     })
 }
 
@@ -197,9 +197,10 @@ pub extern "system" fn Java_com_bloom_ffi_RustBridge_derive_1key(
             return std::ptr::null_mut();
         };
         let salt_bytes = Zeroizing::new(raw_salt);
-        let derived = std::str::from_utf8(&pin_bytes)
-            .map(|pin_str| derive_key_argon2(pin_str, &salt_bytes))
-            .unwrap_or_default();
+        let Ok(pin_str) = std::str::from_utf8(&pin_bytes) else {
+            return std::ptr::null_mut();
+        };
+        let derived = derive_key_argon2(pin_str, &salt_bytes);
         if derived.is_empty() {
             return std::ptr::null_mut();
         }

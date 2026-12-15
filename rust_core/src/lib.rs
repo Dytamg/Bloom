@@ -20,7 +20,7 @@ pub(crate) mod tests {
         let _lock = TEST_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let pin = "123456";
         let hash = generate_pin_hash_internal(pin);
-        assert!(!hash.is_empty(), "PIN hash must not be empty");
+        assert_ne!(hash, Vec::<u8>::new(), "PIN hash must not be empty");
 
         let salt = b"test_salt_12345678";
         let derived1 = derive_key_argon2(pin, salt);
@@ -125,7 +125,7 @@ pub(crate) mod tests {
             "partner1",
             &key_b64,
         );
-        assert!(!filtered_bytes.is_empty());
+        assert_ne!(filtered_bytes, Vec::<u8>::new());
 
         let decrypted_json = decrypt_payload_internal(&filtered_bytes, "partner1", &key).unwrap();
         let payload: SyncPayload = serde_json::from_str(&decrypted_json).unwrap();
@@ -147,7 +147,7 @@ pub(crate) mod tests {
         let oversized_str = "A".repeat(MAX_JNI_INPUT_BYTES + 100);
         let oversized_bytes = vec![0u8; MAX_JNI_INPUT_BYTES + 100];
 
-        assert!(encrypt_data(&oversized_str, "partner", &valid_key).is_empty());
+        assert_eq!(encrypt_data(&oversized_str, "partner", &valid_key), Vec::<u8>::new());
         assert!(decrypt_payload_internal(&oversized_bytes, "partner", &valid_key).is_none());
         assert!(encrypt_for_sync_internal(&oversized_str, &valid_key_b64).is_none());
         assert!(decrypt_from_sync_internal(&oversized_str, &valid_key_b64).is_none());

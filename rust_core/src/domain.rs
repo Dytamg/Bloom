@@ -734,7 +734,7 @@ mod tests {
         let (starts_same, lengths_same, avg_same) =
             extract_cycle_starts_and_lengths(&same_cluster);
         assert_eq!(starts_same, vec![date(2026, 1, 1)]);
-        assert!(lengths_same.is_empty());
+        assert_eq!(lengths_same, Vec::<u32>::new());
         assert_eq!(avg_same, 8);
 
         let split_cluster = [date(2026, 1, 1), date(2026, 1, 9), date(2026, 1, 25)];
@@ -866,7 +866,7 @@ mod tests {
             "partner_x",
             &key_b64,
         );
-        assert!(!encrypted.is_empty());
+        assert_ne!(encrypted, Vec::<u8>::new());
         let decrypted = decrypt_payload_internal(&encrypted, "partner_x", &key).unwrap();
         serde_json::from_str(&decrypted).unwrap()
     }
@@ -877,9 +877,9 @@ mod tests {
 
         let none_payload = decrypt_filtered_with_perms(PartnerPermissions::default());
         assert!(none_payload.birth_control.is_none());
-        assert!(none_payload.entries.is_empty());
-        assert!(none_payload.reminders.is_empty());
-        assert!(none_payload.pregnancy_tests.is_empty());
+        assert_eq!(none_payload.entries, Vec::new());
+        assert_eq!(none_payload.reminders, Vec::new());
+        assert_eq!(none_payload.pregnancy_tests, Vec::new());
 
         let phase_payload = decrypt_filtered_with_perms(PartnerPermissions {
             share_cycle_phase: true,
@@ -915,14 +915,14 @@ mod tests {
             ..Default::default()
         });
         assert!(bc_payload.birth_control.is_some());
-        assert!(bc_payload.entries.is_empty());
+        assert_eq!(bc_payload.entries, Vec::new());
 
         let pt_payload = decrypt_filtered_with_perms(PartnerPermissions {
             share_pregnancy_tests: true,
             ..Default::default()
         });
         assert_eq!(pt_payload.pregnancy_tests.len(), 1);
-        assert!(pt_payload.entries.is_empty());
+        assert_eq!(pt_payload.entries, Vec::new());
 
         let no_symptoms_payload = decrypt_filtered_with_perms(PartnerPermissions {
             share_cycle_phase: true,
@@ -944,7 +944,7 @@ mod tests {
         assert!(no_symptoms_payload.entries[0].notes.is_none());
         assert!(no_symptoms_payload.entries[0].symptoms.is_none());
         assert!(no_symptoms_payload.entries[0].pain_level.is_none());
-        assert!(no_symptoms_payload.reminders.is_empty());
+        assert_eq!(no_symptoms_payload.reminders, Vec::new());
 
         // share_symptoms_moods=true, share_notes=false -> symptoms shared, notes stripped!
         let sym_payload = decrypt_filtered_with_perms(PartnerPermissions {
