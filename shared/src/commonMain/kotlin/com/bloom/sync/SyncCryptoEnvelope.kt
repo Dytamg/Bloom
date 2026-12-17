@@ -7,7 +7,30 @@ internal fun computeSyncKeyId(key: ByteArray): String {
     val input = ByteArray(prefix.size + key.size)
     prefix.copyInto(input, 0)
     key.copyInto(input, prefix.size)
-    return sha256Hex(input).take(16)
+    return try {
+        sha256Hex(input).take(16)
+    } finally {
+        input.fill(0)
+        prefix.fill(0)
+    }
+}
+
+internal fun constantTimeEquals(a: String, b: String): Boolean {
+    val aBytes = a.encodeToByteArray()
+    val bBytes = b.encodeToByteArray()
+    return try {
+        val maxLen = maxOf(aBytes.size, bBytes.size)
+        var diff = aBytes.size xor bBytes.size
+        for (i in 0 until maxLen) {
+            val byteA = if (i < aBytes.size) aBytes[i].toInt() and 0xFF else 0
+            val byteB = if (i < bBytes.size) bBytes[i].toInt() and 0xFF else 0
+            diff = diff or (byteA xor byteB)
+        }
+        diff == 0
+    } finally {
+        aBytes.fill(0)
+        bBytes.fill(0)
+    }
 }
 
 internal fun wrapSyncEnvelope(key: ByteArray, ciphertextBase64: String): String =
@@ -55,15 +78,21 @@ internal fun sha256Hex(input: ByteArray): String {
         0x510e527f, 0x9b05688c.toInt(), 0x1f83d9ab, 0x5be0cd19
     )
     val w = IntArray(64)
-    for (offset in 0 until paddedLen step 64) {
-        sha256CompressBlock(padded, offset, h, w)
-    }
-    return buildString(64) {
-        for (value in h) {
-            for (shift in 28 downTo 0 step 4) {
-                append(((value ushr shift) and 0xF).toString(16))
+    return try {
+        for (offset in 0 until paddedLen step 64) {
+            sha256CompressBlock(padded, offset, h, w)
+        }
+        buildString(64) {
+            for (value in h) {
+                for (shift in 28 downTo 0 step 4) {
+                    append(((value ushr shift) and 0xF).toString(16))
+                }
             }
         }
+    } finally {
+        padded.fill(0)
+        w.fill(0)
+        h.fill(0)
     }
 }
 

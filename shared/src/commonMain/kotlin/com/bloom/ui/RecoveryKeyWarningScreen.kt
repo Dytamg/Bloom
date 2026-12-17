@@ -37,8 +37,6 @@ import com.bloom.sync.classifySafStorageProvider
 import com.bloom.sync.rememberSafDocumentLauncher
 import com.bloom.ui.components.SafLocalBackupWarningNote
 import com.bloom.utils.AppStrings
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -70,7 +68,7 @@ fun RecoveryKeyWarningScreen(
             delay(3_000L)
             setCopied(false)
         }
-        CoroutineScope(Dispatchers.Default).launch {
+        scope.launch {
             delay(60_000L)
             storage.copyToClipboardSecurely("")
         }

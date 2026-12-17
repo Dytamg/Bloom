@@ -757,7 +757,7 @@ class SyncManager(
     private fun isPartnerKeyMismatched(remoteKeyId: String): Boolean {
         val partnerKey = storage.getSyncSecretKey() ?: return false
         return try {
-            partnerKey.isNotEmpty() && computeSyncKeyId(partnerKey) != remoteKeyId
+            partnerKey.isNotEmpty() && !constantTimeEquals(computeSyncKeyId(partnerKey), remoteKeyId)
         } finally {
             partnerKey.fill(0)
         }

@@ -46,7 +46,6 @@ import com.bloom.ui.components.SafWizardNavRow
 import com.bloom.ui.components.SafWizardProgressHeader
 import com.bloom.utils.AppStrings
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -420,7 +419,7 @@ fun ShareSyncCodeScreen(
                         onCopyCode = { code ->
                             storage.copyToClipboardSecurely(code)
                             showCopiedToast = true
-                            (syncManager?.scope ?: CoroutineScope(Dispatchers.Default)).launch {
+                            (syncManager?.scope ?: scope).launch {
                                 delay(60_000)
                                 storage.copyToClipboardSecurely("")
                             }
@@ -469,6 +468,10 @@ fun ShareSyncCodeScreen(
                                     if (trimmedEmail.isNotEmpty()) {
                                         storage.copyToClipboardSecurely(trimmedEmail)
                                         showEmailCopiedNotice = true
+                                        scope.launch {
+                                            delay(60_000L)
+                                            storage.copyToClipboardSecurely("")
+                                        }
                                     }
                                     safActions.openGoogleDriveApp()
                                 },

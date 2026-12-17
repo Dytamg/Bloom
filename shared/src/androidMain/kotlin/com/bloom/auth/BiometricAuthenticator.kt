@@ -8,10 +8,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+
+private const val BIOMETRIC_KEY_ALIAS = "bloom_biometric_key"
+
+private sealed interface BiometricCipherResult {
+    data class Ready(val cipher: Cipher) : BiometricCipherResult
+    data object Invalidated : BiometricCipherResult
+    data object Unavailable : BiometricCipherResult
+}
 
 private fun findFragmentActivity(context: android.content.Context): FragmentActivity? {
     var currentContext = context
@@ -29,37 +39,49 @@ private fun findFragmentActivity(context: android.content.Context): FragmentActi
     return activity
 }
 
-private fun createBiometricCryptoObject(): Cipher? {
+private fun generateBiometricKey(alias: String) {
+    val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+    val builder = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+        .setUserAuthenticationRequired(true)
+        .setInvalidatedByBiometricEnrollment(true)
+
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+        builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+    } else {
+        @Suppress("DEPRECATION")
+        builder.setUserAuthenticationValidityDurationSeconds(-1)
+    }
+
+    keyGen.init(builder.build())
+    keyGen.generateKey()
+}
+
+private fun createBiometricCryptoObject(): BiometricCipherResult {
     return try {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val alias = "bloom_biometric_key"
-        if (!keyStore.containsAlias(alias)) {
-            val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-            val builder = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setUserAuthenticationRequired(true)
-            
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
-            } else {
-                @Suppress("DEPRECATION")
-                builder.setUserAuthenticationValidityDurationSeconds(-1)
-            }
-
-            keyGen.init(builder.build())
-            keyGen.generateKey()
+        if (!keyStore.containsAlias(BIOMETRIC_KEY_ALIAS)) {
+            generateBiometricKey(BIOMETRIC_KEY_ALIAS)
         }
-        val secretKey = keyStore.getKey(alias, null) as javax.crypto.SecretKey
-        Cipher.getInstance("AES/GCM/NoPadding").apply {
+        val secretKey = keyStore.getKey(BIOMETRIC_KEY_ALIAS, null) as? SecretKey
+            ?: return BiometricCipherResult.Unavailable
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
             init(Cipher.ENCRYPT_MODE, secretKey)
         }
-    } catch (e: Exception) {
-        null
+        BiometricCipherResult.Ready(cipher)
+    } catch (_: KeyPermanentlyInvalidatedException) {
+        runCatching {
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(BIOMETRIC_KEY_ALIAS)
+        }
+        runCatching { generateBiometricKey(BIOMETRIC_KEY_ALIAS) }
+        BiometricCipherResult.Invalidated
+    } catch (_: Exception) {
+        BiometricCipherResult.Unavailable
     }
 }
 
-private fun buildPromptCallback(cipher: Cipher?, onSuccess: () -> Unit, onError: (String) -> Unit): BiometricPrompt.AuthenticationCallback {
+private fun buildPromptCallback(onSuccess: () -> Unit, onError: (String) -> Unit): BiometricPrompt.AuthenticationCallback {
     return object : BiometricPrompt.AuthenticationCallback() {
         override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
             super.onAuthenticationError(errorCode, errString)
@@ -68,10 +90,16 @@ private fun buildPromptCallback(cipher: Cipher?, onSuccess: () -> Unit, onError:
 
         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
             super.onAuthenticationSucceeded(result)
-            if (cipher != null && result.cryptoObject?.cipher == null) {
+            val verifiedCipher = result.cryptoObject?.cipher
+            if (verifiedCipher == null) {
                 onError("CryptoObject verification failed")
-            } else {
+                return
+            }
+            try {
+                verifiedCipher.doFinal("bloom_biometric_verify".encodeToByteArray())
                 onSuccess()
+            } catch (_: Exception) {
+                onError("Biometric cryptographic verification failed. Please use PIN.")
             }
         }
     }
@@ -104,20 +132,24 @@ actual fun BiometricPromptEffect(
                 return@LaunchedEffect
             }
 
-            val cipher = createBiometricCryptoObject()
-            if (cipher == null) {
-                onError("Biometric cryptography unavailable. Please use PIN.")
-                return@LaunchedEffect
+            when (val result = createBiometricCryptoObject()) {
+                is BiometricCipherResult.Invalidated -> {
+                    onError("Biometric enrollment changed. Please unlock with your PIN.")
+                }
+                is BiometricCipherResult.Unavailable -> {
+                    onError("Biometric cryptography unavailable. Please use PIN.")
+                }
+                is BiometricCipherResult.Ready -> {
+                    val executor = ContextCompat.getMainExecutor(context)
+                    val biometricPrompt = BiometricPrompt(
+                        activity,
+                        executor,
+                        buildPromptCallback(onSuccess, onError)
+                    )
+                    val promptInfo = buildPromptInfo(title, subtitle)
+                    biometricPrompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(result.cipher))
+                }
             }
-            val executor = ContextCompat.getMainExecutor(context)
-            val biometricPrompt = BiometricPrompt(
-                activity,
-                executor,
-                buildPromptCallback(cipher, onSuccess, onError)
-            )
-
-            val promptInfo = buildPromptInfo(title, subtitle)
-            biometricPrompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
         }
     }
 }

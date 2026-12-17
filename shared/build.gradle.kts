@@ -137,7 +137,7 @@ tasks.register<Exec>("buildRustHost") {
 
     environment("PATH", rustExecPath)
     workingDir(rootProject.file("rust_core"))
-    commandLine("cargo", "build", "--quiet")
+    commandLine("cargo", "build", "--quiet", "--locked")
 }
 
 tasks.withType<Test>().configureEach {
@@ -160,7 +160,7 @@ tasks.register<Exec>("buildRustAndroid") {
     environment("ANDROID_NDK_HOME", resolvedNdkHome)
     environment("RUSTFLAGS", "-C link-arg=-Wl,-z,max-page-size=16384")
     workingDir(rustProjectDir)
-    commandLine("cargo", "ndk", "-t", "arm64-v8a", "-t", "armeabi-v7a", "-t", "x86_64", "-t", "x86", "-o", jniLibsDir.asFile.absolutePath, "build", "--release")
+    commandLine("cargo", "ndk", "-t", "arm64-v8a", "-t", "armeabi-v7a", "-t", "x86_64", "-t", "x86", "-o", jniLibsDir.asFile.absolutePath, "build", "--release", "--locked")
 }
 
 tasks.matching { it.name.startsWith("compile") && it.name.contains("Android") }.configureEach {

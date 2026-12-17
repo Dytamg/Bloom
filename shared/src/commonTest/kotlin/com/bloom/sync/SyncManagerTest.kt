@@ -3050,4 +3050,15 @@ class SyncManagerTest {
         assertEquals(null to "${SYNC_ENVELOPE_PREFIX}:missing_id", unwrapSyncEnvelope("${SYNC_ENVELOPE_PREFIX}:missing_id"))
         assertEquals(null to "${SYNC_ENVELOPE_PREFIX}no_colon", unwrapSyncEnvelope("${SYNC_ENVELOPE_PREFIX}no_colon"))
     }
+
+    @Test
+    fun testConstantTimeEquals() {
+        assertTrue(constantTimeEquals("", ""))
+        assertTrue(constantTimeEquals("a1b2c3d4e5f60708", "a1b2c3d4e5f60708"))
+        assertFalse(constantTimeEquals("a1b2c3d4e5f60708", "a1b2c3d4e5f60709"))
+        assertFalse(constantTimeEquals("a1b2c3d4", "a1b2c3d4e5f60708"))
+        assertFalse(constantTimeEquals("a1b2c3d4e5f60708", "a1b2c3d4"))
+        assertFalse(constantTimeEquals("", "a"))
+        assertFalse(constantTimeEquals("a", ""))
+    }
 }

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="sharedpref" path="bloom_secure_vault.xml"/>
         <exclude domain="sharedpref" path="secure_prefs.xml"/>
         <exclude domain="sharedpref" path="secure_prefs_emergency.xml"/>
         <!-- Exclude entire database domain so bloom.db, WAL/SHM/journal, and timestamped bloom.db.bak_* recovery files are excluded -->
@@ -11,6 +12,7 @@
         <exclude domain="database" path="bloom.db-journal"/>
     </cloud-backup>
     <device-transfer>
+        <exclude domain="sharedpref" path="bloom_secure_vault.xml"/>
         <exclude domain="sharedpref" path="secure_prefs.xml"/>
         <exclude domain="sharedpref" path="secure_prefs_emergency.xml"/>
         <!-- Exclude entire database domain so bloom.db, WAL/SHM/journal, and timestamped bloom.db.bak_* recovery files are excluded -->
