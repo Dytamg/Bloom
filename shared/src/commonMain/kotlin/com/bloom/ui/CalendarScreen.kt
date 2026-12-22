@@ -341,7 +341,8 @@ fun CalendarScreen(
     onDeleteEntries: (List<Long>) -> Unit = { ids -> ids.forEach(onDeleteEntry) },
     pregnancyTests: List<PregnancyTest> = emptyList(),
     onSavePregnancyTest: ((PregnancyTest?, String, String) -> Unit)? = null,
-    onDeletePregnancyTest: ((PregnancyTest) -> Unit)? = null
+    onDeletePregnancyTest: ((PregnancyTest) -> Unit)? = null,
+    defaultLogIntensity: Int = 3
 ) {
     val coroutineScope = rememberCoroutineScope()
     val initialPage = 500
@@ -554,10 +555,10 @@ fun CalendarScreen(
                                 val entryToEdit = periodEntry ?: CycleEntry(
                                     id = 0L,
                                     date = selectedDate.toString(),
-                                    intensity = 3,
+                                    intensity = defaultLogIntensity,
                                     notes = "",
                                     sexualRelations = null,
-                                    painLevel = 1,
+                                    painLevel = if (defaultLogIntensity == 0) 0 else 1,
                                     symptoms = ""
                                 )
                                 onEditEntry(entryToEdit, selectedDate.toString())

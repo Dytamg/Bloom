@@ -3,14 +3,13 @@
 package com.bloom.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -25,40 +24,42 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import kotlin.time.Clock
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.cash.sqldelight.coroutines.asFlow
-import app.cash.sqldelight.coroutines.mapToList
-import com.bloom.db.CycleEntry
-import com.bloom.ffi.RustBridge
-import com.bloom.tracker.CycleTracker
+import com.bloom.db.BirthControl
+import com.bloom.db.Reminder
 import com.bloom.sync.PartnerPermissions
 import com.bloom.sync.SyncManager
 import com.bloom.sync.SyncProviderMode
+import com.bloom.tracker.CycleStats
+import com.bloom.tracker.CycleTracker
+import com.bloom.tracker.DashboardComputation
+import com.bloom.tracker.DashboardVisualState
+import com.bloom.tracker.SymptomCycleSummary
 import com.bloom.utils.AppStrings
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.datetime.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
 fun MainDashboard(
-    rustBridge: RustBridge, 
     cycleTracker: CycleTracker,
-    entries: List<CycleEntry>,
-    birthControl: com.bloom.db.BirthControl?,
+    birthControl: BirthControl?,
     userId: String,
     isPartnerView: Boolean = false,
     syncManager: SyncManager? = null,
-    partnerPerms: PartnerPermissions? = null,
+    partnerPerms: PartnerPermissions = PartnerPermissions(),
     onSyncComplete: () -> Unit = {},
-    queries: com.bloom.db.CycleQueries,
+    allReminders: List<Reminder> = emptyList(),
+    dashboardComputation: DashboardComputation = DashboardComputation.INITIAL,
+    hasPlayedRingSweep: Boolean = true,
+    onInitialSweepStarted: () -> Unit = {},
+    onOpenHub: () -> Unit = {},
     onLogClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onPairClick: () -> Unit,
@@ -68,73 +69,22 @@ fun MainDashboard(
     isSyncConfigured: Boolean = isPartnerView,
     syncProviderMode: SyncProviderMode = SyncProviderMode.SAF_FILE
 ) {
-    val analysis by produceState(
-        initialValue = com.bloom.tracker.CycleAnalysis(28, false),
-        key1 = entries
-    ) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            cycleTracker.analyzeHistory(entries)
-        }
-    }
-    
-    val avgLength = analysis.averageLength
-    
-    val sortedBleedingDates = remember(entries) {
-        entries.filter { (it.intensity ?: 0) > 0 }
-            .mapNotNull { runCatching { kotlinx.datetime.LocalDate.parse(it.date) }.getOrNull() }
-            .sorted()
-    }
-    val latestCycleStartDate = remember(sortedBleedingDates) {
-        if (sortedBleedingDates.isEmpty()) null else {
-            val starts = mutableListOf<kotlinx.datetime.LocalDate>()
-            starts.add(sortedBleedingDates[0])
-            for (i in 1 until sortedBleedingDates.size) {
-                if (sortedBleedingDates[i].toEpochDays() - sortedBleedingDates[i - 1].toEpochDays() > 7L) {
-                    starts.add(sortedBleedingDates[i])
-                }
-            }
-            starts.lastOrNull()?.toString()
-        }
-    }
-    val lastEntryDate = latestCycleStartDate
-    val currentDay by cycleTracker.currentCycleDay.collectAsState()
-    val effectivePartnerPerms = if (isPartnerView) {
-        partnerPerms ?: rustBridge.getPartnerPermissions()
-    } else {
-        PartnerPermissions()
-    }
-    val canShowPhase = !isPartnerView || effectivePartnerPerms.shareCyclePhase
-    val phaseKey = com.bloom.tracker.resolveDashboardPhaseKey(
-        latestCycleStartDate = latestCycleStartDate,
-        avgLength = avgLength,
-        canShowPhase = canShowPhase
-    )
-
-    val currentPhase by produceState(
-        initialValue = if (!canShowPhase || latestCycleStartDate == null) "Hidden" else "Loading",
-        key1 = phaseKey
-    ) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            com.bloom.tracker.resolveDashboardCyclePhase(
-                isPartner = isPartnerView,
-                shareCyclePhase = effectivePartnerPerms.shareCyclePhase,
-                latestCycleStartDate = latestCycleStartDate,
-                avgLength = avgLength,
-                calculatePhase = { startDate, length -> rustBridge.calculatePhase(startDate, length) }
-            )
-        }
-    }
-
     val appColors = LocalAppColors.current
     val periodColor = appColors.primary
-    val fertileColor = appColors.secondary
     val coroutineScope = rememberCoroutineScope()
     var isRefreshing by remember { mutableStateOf(false) }
     val lastSyncWallclock by (syncManager?.lastSuccessfulSyncWallclock ?: remember { MutableStateFlow(0L) }).collectAsState()
 
+    val visualState = dashboardComputation.visualState
+    val avgLength = dashboardComputation.bleedingAnalysis.averageLength
+    val cycleStats = dashboardComputation.cycleStats
+    val symptomSummary = dashboardComputation.symptomSummary
+    val canShowSymptoms = !isPartnerView || partnerPerms.shareSymptomsMoods
+
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(appColors.background)
             .padding(horizontal = 20.dp)
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -170,7 +120,6 @@ fun MainDashboard(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // Refresh button (Always rendered)
                 IconButton(
                     onClick = {
                         if (!isRefreshing && syncManager != null) {
@@ -197,152 +146,176 @@ fun MainDashboard(
                     )
                 }
 
-                // Theme Switcher
                 IconButton(onClick = {
                     val nextTheme = if (currentThemeName == "Default") "Baby Blue" else "Default"
                     onThemeChange(nextTheme)
                 }) {
                     Icon(Icons.Default.Palette, contentDescription = "Switch Theme", tint = periodColor)
                 }
-                
+
                 IconButton(onClick = onSettingsClick) {
                     Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.Gray)
                 }
             }
         }
 
-        val canSeeCyclePhase = !isPartnerView || effectivePartnerPerms.shareCyclePhase
-        val isAwaitingPeriod = canSeeCyclePhase && latestCycleStartDate == null && entries.isNotEmpty()
-        val phaseDisplayKey = when {
-            !canSeeCyclePhase -> "hidden_by_partner"
-            currentPhase == "Loading" -> "loading"
-            currentPhase == "Unlogged Gap" -> "unlogged_gap"
-            currentPhase != "Invalid Date" && currentPhase != "Hidden" -> {
-                "active_${currentPhase}_${if (lastEntryDate == null) 0 else currentDay}_$avgLength"
-            }
-            entries.isEmpty() -> "empty_$isPartnerView"
-            isAwaitingPeriod -> "awaiting_period"
-            else -> "not_shared_$isPartnerView"
-        }
-
-        // Cycle Visualizer
-        AnimatedContent(
-            targetState = phaseDisplayKey,
-            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(180)) },
-            label = "DashboardPhaseTransition",
+        // Fixed 256.dp slot prevents size jumps and guarantees the ring and glow are never cropped.
+        Box(
+            modifier = Modifier
+                .widthIn(max = 256.dp)
+                .fillMaxWidth()
+                .aspectRatio(1f),
             contentAlignment = Alignment.Center
-        ) { targetPhaseKey ->
-            when {
-                targetPhaseKey == "loading" -> {
-                    Box(
-                        modifier = Modifier.size(240.dp).clip(CircleShape).background(Color(0xFFF3F4F6)).padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = periodColor)
+        ) {
+            AnimatedContent(
+                targetState = visualState,
+                contentKey = { it.transitionKey },
+                transitionSpec = {
+                    (fadeIn(tween(160)) togetherWith fadeOut(tween(160)))
+                        .using(SizeTransform(clip = false))
+                },
+                label = "DashboardPhaseTransition",
+                contentAlignment = Alignment.Center
+            ) { targetVisual ->
+                when (targetVisual) {
+                    is DashboardVisualState.Loading -> {
+                        DashboardStatusCircle {
+                            CircularProgressIndicator(color = periodColor)
+                        }
                     }
-                }
-                targetPhaseKey.startsWith("active_") -> {
-                    CyclePhaseVisualizer(
-                        phase = currentPhase,
-                        currentDay = if (lastEntryDate == null) 0 else currentDay,
-                        totalDays = avgLength
-                    )
-                }
-                else -> {
-                    Box(
-                        modifier = Modifier.size(240.dp).clip(CircleShape).background(Color(0xFFF3F4F6)).padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        when (targetPhaseKey) {
-                            "hidden_by_partner" -> {
-                                Text(
-                                    text = "Phase hidden by partner",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = Color.Gray,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                            "empty_true", "empty_false" -> {
-                                Text(
-                                    text = if (isPartnerView) "Waiting for partner data" else "No cycle logs yet",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = Color.Gray,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                            "awaiting_period" -> {
-                                DashboardStatusCircleContent(
-                                    title = AppStrings.get("awaiting_period_title"),
-                                    subtitle = AppStrings.get("awaiting_period_subtitle")
-                                )
-                            }
-                            "unlogged_gap" -> {
-                                DashboardStatusCircleContent(
-                                    title = AppStrings.get("phase_unlogged_gap"),
-                                    subtitle = AppStrings.get("unlogged_gap_subtitle")
-                                )
-                            }
-                            else -> {
-                                Text(
-                                    text = if (isPartnerView) "Predictions not shared" else "Phase hidden",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = Color.Gray,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
+                    is DashboardVisualState.ActiveBleeding -> {
+                        CyclePhaseVisualizer(
+                            phase = targetVisual.phase,
+                            currentDay = targetVisual.currentDay,
+                            totalDays = targetVisual.totalDays,
+                            animateOnMount = !hasPlayedRingSweep,
+                            onInitialSweepStarted = onInitialSweepStarted
+                        )
+                    }
+                    is DashboardVisualState.NonBleedingSymptomCycle -> {
+                        NonBleedingRingContent(
+                            summary = targetVisual.summary,
+                            daysSinceLastBleeding = targetVisual.daysSinceLastBleeding,
+                            canShowSymptoms = canShowSymptoms,
+                            animateOnMount = !hasPlayedRingSweep,
+                            onInitialSweepStarted = onInitialSweepStarted
+                        )
+                    }
+                    is DashboardVisualState.CopperIudMissedPeriod -> {
+                        CopperIudAlertCircle(daysLate = targetVisual.daysLate)
+                    }
+                    else -> {
+                        DashboardStatusCircle {
+                            DashboardFallbackCircleContent(targetKey = targetVisual.transitionKey, isPartnerView = isPartnerView)
                         }
                     }
                 }
             }
         }
-        
-        val countdownMsg = when {
-            canSeeCyclePhase && currentPhase == "Loading" -> "Updating predictions..."
-            canSeeCyclePhase && currentPhase == "Unlogged Gap" -> AppStrings.get("unlogged_gap_subtitle")
-            canSeeCyclePhase && currentPhase != "Hidden" -> {
-                val daysUntil = avgLength - currentDay
-                if (daysUntil >= 0) "$daysUntil days until next cycle" else "Period late by ${-daysUntil} days"
-            }
-            !canSeeCyclePhase -> "Predictions hidden by partner"
-            entries.isEmpty() -> if (isPartnerView) "Waiting for partner data" else "Log symptoms to view predictions"
-            isAwaitingPeriod -> "Log Flow 1–5 to calculate cycle"
-            else -> "Predictions not shared"
-        }
+
+        val countdownMsg = resolveCountdownMessage(
+            visualState = visualState,
+            isPartnerView = isPartnerView,
+            canShowSymptoms = canShowSymptoms
+        )
 
         // Countdown
-        Box(modifier = Modifier.padding(top = 16.dp, bottom = 24.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFFF3F4F6)).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Box(
+            modifier = Modifier
+                .padding(top = 12.dp, bottom = 8.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFFF3F4F6))
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Schedule, contentDescription = null, tint = periodColor, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
-                AnimatedContent(
-                    targetState = countdownMsg,
-                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(180)) },
-                    label = "DashboardCountdownTransition"
-                ) { msg ->
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        textAlign = TextAlign.Center
-                    )
-                }
+                Text(
+                    text = countdownMsg,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    textAlign = TextAlign.Center
+                )
             }
         }
 
-        // Active Reminders
-        val allReminders by remember(queries) {
-            queries.selectAllReminders().asFlow().mapToList(Dispatchers.IO)
-        }.collectAsState(initial = emptyList())
-        val reminders = remember(allReminders, isPartnerView, effectivePartnerPerms) {
+        // Secondary no-bleed day counter & Rayleigh confidence badges (non-bleeding hormonal IUD mode)
+        val daysNoBleedBadge = (visualState as? DashboardVisualState.NonBleedingSymptomCycle)
+            ?.daysSinceLastBleeding
+            ?.takeIf { canShowSymptoms && symptomSummary.episodesTracked > 0 }
+        val confidenceBadgeText = (visualState as? DashboardVisualState.NonBleedingSymptomCycle)
+            ?.takeIf { canShowSymptoms && it.summary.anchorEpisodes >= 3 && it.summary.confidence != "None" }
+            ?.let { localizedConfidenceBadge(it.summary.confidence) }
+        if (daysNoBleedBadge != null || confidenceBadgeText != null) {
+            Column(
+                modifier = Modifier.padding(bottom = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (daysNoBleedBadge != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF9B7EBD).copy(alpha = 0.12f))
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = AppStrings.get("days_since_last_bleed").replace("%d", daysNoBleedBadge.toString()),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color(0xFF573B75),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                if (confidenceBadgeText != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFFE8F5E9).takeIf { symptomSummary.confidence == "High" } ?: Color(0xFFF3F4F6))
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = confidenceBadgeText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = if (symptomSummary.confidence == "High") Color(0xFF2E6B38) else Color(0xFF5C5C5C),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        } else if (!isPartnerView && visualState is DashboardVisualState.CopperIudMissedPeriod) {
+            TextButton(onClick = onOpenHub, modifier = Modifier.padding(bottom = 8.dp)) {
+                Text(
+                    text = AppStrings.get("copper_iud_hub_cta"),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color(0xFF9A3412),
+                    textAlign = TextAlign.Center
+                )
+            }
+        } else if (!isPartnerView && (visualState is DashboardVisualState.AwaitingPeriod || visualState is DashboardVisualState.UnloggedGap)) {
+            TextButton(onClick = onOpenHub, modifier = Modifier.padding(bottom = 8.dp)) {
+                Text(
+                    text = AppStrings.get("iud_hub_hint"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = periodColor,
+                    textAlign = TextAlign.Center
+                )
+            }
+        } else {
+            Spacer(Modifier.height(16.dp))
+        }
+
+        // Active Reminders (sourced from AppContent to avoid redundant DB flows on tab switch)
+        val reminders = remember(allReminders, isPartnerView, partnerPerms) {
             if (!isPartnerView) {
                 allReminders
-            } else if (!effectivePartnerPerms.shareReminders) {
+            } else if (!partnerPerms.shareReminders) {
                 emptyList()
             } else {
                 allReminders.filter { rm ->
                     if (rm.type.equals("Pregnancy Test", ignoreCase = true)) {
-                        effectivePartnerPerms.sharePregnancyTests
+                        partnerPerms.sharePregnancyTests
                     } else {
-                        effectivePartnerPerms.shareBirthControl
+                        partnerPerms.shareBirthControl
                     }
                 }
             }
@@ -404,13 +377,24 @@ fun MainDashboard(
         Spacer(Modifier.height(24.dp))
 
         if (isPartnerView) {
-            PartnerStatsGrid(entries, birthControl, avgLength, effectivePartnerPerms)
+            PartnerStatsGrid(
+                cycleStats = cycleStats,
+                birthControl = birthControl,
+                avgLength = avgLength,
+                permissions = partnerPerms,
+                useSymptomCycleMode = dashboardComputation.useSymptomCycleMode,
+                symptomSummary = symptomSummary
+            )
         } else {
-            OwnerStatsGrid(entries, avgLength)
-            
+            OwnerStatsGrid(
+                cycleStats = cycleStats,
+                avgLength = avgLength,
+                useSymptomCycleMode = dashboardComputation.useSymptomCycleMode,
+                symptomSummary = symptomSummary
+            )
+
             Spacer(Modifier.height(24.dp))
-            
-            // Pair with Partner Button
+
             Button(
                 onClick = onPairClick,
                 modifier = Modifier.fillMaxWidth().height(56.dp),
@@ -423,167 +407,327 @@ fun MainDashboard(
                 Text("Pair with Partner", style = MaterialTheme.typography.titleMedium)
             }
         }
-        
+
         Spacer(Modifier.height(80.dp))
     }
 }
 
 @Composable
-fun OwnerStatsGrid(entries: List<CycleEntry>, avgLength: Int) {
+private fun NonBleedingRingContent(
+    summary: SymptomCycleSummary,
+    daysSinceLastBleeding: Int?,
+    canShowSymptoms: Boolean,
+    animateOnMount: Boolean,
+    onInitialSweepStarted: () -> Unit
+) {
+    when {
+        canShowSymptoms && summary.episodesTracked > 0 && summary.hasPredictedInterval -> {
+            CyclePhaseVisualizer(
+                phase = if (summary.isInActiveEpisode) AppStrings.get("symptom_active_label") else AppStrings.get("symptom_cycle_label"),
+                currentDay = summary.currentDayOfSymptomCycle,
+                totalDays = summary.estimatedCycleLength,
+                isSymptomCycleMode = true,
+                showProgressArc = true,
+                animateOnMount = animateOnMount,
+                onInitialSweepStarted = onInitialSweepStarted
+            )
+        }
+        canShowSymptoms && summary.episodesTracked > 0 -> {
+            CyclePhaseVisualizer(
+                phase = if (summary.isInActiveEpisode) AppStrings.get("symptom_active_label") else AppStrings.get("iud_no_bleed_label"),
+                currentDay = summary.currentDayOfSymptomCycle,
+                totalDays = 0,
+                isSymptomCycleMode = true,
+                subtitleOverride = AppStrings.get("symptom_cycle_subtitle"),
+                showProgressArc = false,
+                animateOnMount = animateOnMount,
+                onInitialSweepStarted = onInitialSweepStarted
+            )
+        }
+        daysSinceLastBleeding != null -> {
+            CyclePhaseVisualizer(
+                phase = AppStrings.get("iud_no_bleed_label"),
+                currentDay = daysSinceLastBleeding,
+                totalDays = 0,
+                isSymptomCycleMode = true,
+                subtitleOverride = AppStrings.get("days_no_bleed_subtitle"),
+                showProgressArc = false,
+                animateOnMount = animateOnMount,
+                onInitialSweepStarted = onInitialSweepStarted
+            )
+        }
+        else -> {
+            CyclePhaseVisualizer(
+                phase = AppStrings.get("iud_no_bleed_label"),
+                currentDay = 0,
+                totalDays = 0,
+                isSymptomCycleMode = true,
+                subtitleOverride = AppStrings.get("symptom_cycle_subtitle"),
+                showProgressArc = false,
+                animateOnMount = animateOnMount,
+                onInitialSweepStarted = onInitialSweepStarted
+            )
+        }
+    }
+}
+
+@Composable
+private fun CopperIudAlertCircle(daysLate: Int) {
+    val numberStyle = when {
+        daysLate >= 1000 -> MaterialTheme.typography.headlineLarge
+        daysLate >= 100 -> MaterialTheme.typography.displaySmall
+        else -> MaterialTheme.typography.displayMedium
+    }.copy(fontWeight = FontWeight.Bold)
+    Box(
+        modifier = Modifier
+            .size(224.dp)
+            .clip(CircleShape)
+            .background(Color(0xFFFFF3E0))
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Warning,
+                contentDescription = null,
+                tint = Color(0xFF9A3412),
+                modifier = Modifier.size(24.dp)
+            )
+            Text(
+                text = daysLate.toString(),
+                style = numberStyle,
+                color = Color(0xFF7C2D12),
+                maxLines = 1
+            )
+            Text(
+                text = AppStrings.get("copper_iud_days_late_subtitle"),
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFF7C2D12),
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = AppStrings.get("copper_iud_late_label"),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Color(0xFF9A3412),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+    }
+}
+
+private fun localizedConfidenceBadge(confidence: String): String {
+    val label = when (confidence) {
+        "High" -> AppStrings.get("confidence_high")
+        "Moderate" -> AppStrings.get("confidence_moderate")
+        else -> AppStrings.get("confidence_low")
+    }
+    return AppStrings.get("symptom_confidence_badge").replace("%s", label)
+}
+
+@Composable
+private fun DashboardStatusCircle(
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(224.dp)
+            .clip(CircleShape)
+            .background(Color(0xFFF3F4F6))
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun DashboardFallbackCircleContent(targetKey: String, isPartnerView: Boolean) {
+    when (targetKey) {
+        DashboardVisualState.HiddenByPartner.transitionKey -> {
+            Text(
+                text = "Phase hidden by partner",
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.Gray,
+                textAlign = TextAlign.Center
+            )
+        }
+        "empty_true", "empty_false" -> {
+            Text(
+                text = if (isPartnerView) "Waiting for partner data" else "No cycle logs yet",
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.Gray,
+                textAlign = TextAlign.Center
+            )
+        }
+        DashboardVisualState.AwaitingPeriod.transitionKey -> {
+            DashboardStatusCircleContent(
+                title = AppStrings.get("awaiting_period_title"),
+                subtitle = AppStrings.get("awaiting_period_subtitle")
+            )
+        }
+        DashboardVisualState.UnloggedGap.transitionKey -> {
+            DashboardStatusCircleContent(
+                title = AppStrings.get("phase_unlogged_gap"),
+                subtitle = AppStrings.get("unlogged_gap_subtitle")
+            )
+        }
+        else -> {
+            Text(
+                text = if (isPartnerView) "Predictions not shared" else "Phase hidden",
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.Gray,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+private fun resolveCountdownMessage(
+    visualState: DashboardVisualState,
+    isPartnerView: Boolean,
+    canShowSymptoms: Boolean
+): String = when (visualState) {
+    is DashboardVisualState.HiddenByPartner -> "Predictions hidden by partner"
+    is DashboardVisualState.Loading -> "Updating predictions..."
+    is DashboardVisualState.UnloggedGap -> AppStrings.get("unlogged_gap_subtitle")
+    is DashboardVisualState.ActiveBleeding -> {
+        val daysUntil = visualState.totalDays - visualState.currentDay
+        if (daysUntil >= 0) "$daysUntil days until next cycle" else "Period late by ${-daysUntil} days"
+    }
+    is DashboardVisualState.NonBleedingSymptomCycle -> resolveSymptomCountdown(
+        summary = visualState.summary,
+        daysSinceLastBleeding = visualState.daysSinceLastBleeding,
+        isPartnerView = isPartnerView,
+        canShowSymptoms = canShowSymptoms
+    )
+    is DashboardVisualState.CopperIudMissedPeriod -> {
+        AppStrings.get("copper_iud_missed_countdown").replace("%d", visualState.daysLate.toString())
+    }
+    is DashboardVisualState.Empty -> if (isPartnerView) "Waiting for partner data" else "Log symptoms to view predictions"
+    is DashboardVisualState.AwaitingPeriod -> "Log Flow 1–5 to calculate cycle"
+    is DashboardVisualState.NotShared -> "Predictions not shared"
+}
+
+private fun resolveSymptomCountdown(
+    summary: SymptomCycleSummary,
+    daysSinceLastBleeding: Int?,
+    isPartnerView: Boolean,
+    canShowSymptoms: Boolean
+): String {
+    if (isPartnerView && !canShowSymptoms) {
+        return daysSinceLastBleeding?.let {
+            AppStrings.get("days_since_last_bleed").replace("%d", it.toString())
+        } ?: AppStrings.get("iud_no_bleed_label")
+    }
+    val daysUntil = summary.daysUntilNextExpected
+    return when {
+        daysUntil != null && daysUntil >= 0 -> AppStrings.get("symptom_countdown_until").replace("%d", daysUntil.toString())
+        daysUntil != null -> AppStrings.get("symptom_countdown_past").replace("%d", (-daysUntil).toString())
+        summary.episodesTracked > 0 -> AppStrings.get("symptom_countdown_since").replace("%d", summary.currentDayOfSymptomCycle.toString())
+        else -> AppStrings.get("symptom_countdown_empty")
+    }
+}
+
+@Composable
+fun OwnerStatsGrid(
+    cycleStats: CycleStats,
+    avgLength: Int,
+    useSymptomCycleMode: Boolean = false,
+    symptomSummary: SymptomCycleSummary = SymptomCycleSummary.EMPTY
+) {
     val appColors = LocalAppColors.current
     val periodColor = appColors.primary
     val fertileColor = appColors.secondary
 
-    val sortedPeriodDates = androidx.compose.runtime.remember(entries) {
-        entries.filter { (it.intensity ?: 0) > 0 }.mapNotNull { runCatching { kotlinx.datetime.LocalDate.parse(it.date) }.getOrNull() }.sorted()
-    }
-    val cycleStarts = androidx.compose.runtime.remember(sortedPeriodDates) {
-        if (sortedPeriodDates.isEmpty()) emptyList() else {
-            val starts = mutableListOf<kotlinx.datetime.LocalDate>()
-            starts.add(sortedPeriodDates[0])
-            for (i in 1 until sortedPeriodDates.size) {
-                if (sortedPeriodDates[i].toEpochDays() - sortedPeriodDates[i-1].toEpochDays() > 7L) {
-                    starts.add(sortedPeriodDates[i])
-                }
-            }
-            starts
-        }
-    }
-    val cyclesTracked = cycleStarts.size
-    val avgPeriodDuration = androidx.compose.runtime.remember(sortedPeriodDates) {
-        if (sortedPeriodDates.isEmpty()) "--" else {
-            val durations = mutableListOf<Int>()
-            var currentDuration = 1
-            for (i in 1 until sortedPeriodDates.size) {
-                val gap = sortedPeriodDates[i].toEpochDays() - sortedPeriodDates[i-1].toEpochDays()
-                if (gap in 1L..3L) {
-                    currentDuration += gap.toInt()
-                } else if (gap > 7L) {
-                    durations.add(currentDuration)
-                    currentDuration = 1
-                }
-            }
-            durations.add(currentDuration)
-            if (durations.isEmpty()) "--" else (durations.sum() / durations.size).toString()
-        }
-    }
-
-    val cycleLengths = androidx.compose.runtime.remember(cycleStarts) {
-        if (cycleStarts.size < 2) emptyList() else {
-            val lengths = mutableListOf<Long>()
-            for (i in 1 until cycleStarts.size) {
-                val diff = cycleStarts[i].toEpochDays() - cycleStarts[i - 1].toEpochDays()
-                if (diff in 15..90) {
-                    lengths.add(diff)
-                }
-            }
-            lengths
-        }
-    }
-    val (accuracyStatus, accuracyPercent) = androidx.compose.runtime.remember(cycleLengths, entries) {
-        when {
-            cycleLengths.isEmpty() -> {
-                if (entries.isNotEmpty()) "Learning" to "70%" else "Pending" to "--%"
-            }
-            cycleLengths.size == 1 -> {
-                val len = cycleLengths.first()
-                if (len in 24..35) "Good" to "85%" else "Moderate" to "75%"
-            }
-            else -> {
-                val avg = cycleLengths.average()
-                val meanDev = cycleLengths.map { kotlin.math.abs(it - avg) }.average()
-                when {
-                    meanDev <= 1.5 -> "High" to "98%"
-                    meanDev <= 3.0 -> "Good" to "90%"
-                    meanDev <= 5.0 -> "Moderate" to "80%"
-                    else -> "Low" to "65%"
-                }
-            }
-        }
-    }
-
     Column {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            // Stat 1: Avg. Cycle Length
-            Card(
+            val firstValue = when {
+                useSymptomCycleMode -> if (symptomSummary.hasPredictedInterval) "${symptomSummary.estimatedCycleLength}" else "--"
+                avgLength == 0 -> "--"
+                else -> "$avgLength"
+            }
+            val firstLabel = if (useSymptomCycleMode) AppStrings.get("stat_avg_symptom_cycle") else "Avg. Cycle Length"
+            StatMetricCard(
                 modifier = Modifier.weight(1f).aspectRatio(1.2f),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, Color.LightGray.copy(alpha = 0.5f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(periodColor.copy(alpha=0.1f)), contentAlignment = Alignment.Center) {
+                value = firstValue,
+                label = firstLabel,
+                iconContent = {
+                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(periodColor.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
                         Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null, tint = periodColor, modifier = Modifier.size(16.dp))
                     }
-                    Spacer(Modifier.weight(1f))
-                    Text(if (avgLength == 0) "--" else "$avgLength", style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold))
-                    Text("Avg. Cycle Length", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 }
-            }
-            
-            // Stat 2: Period Duration
-            Card(
+            )
+
+            val secondValue = if (useSymptomCycleMode) symptomSummary.avgEpisodeDuration else cycleStats.avgPeriodDuration
+            val secondLabel = if (useSymptomCycleMode) AppStrings.get("stat_avg_symptom_days") else "Period Duration"
+            StatMetricCard(
                 modifier = Modifier.weight(1f).aspectRatio(1.2f),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, Color.LightGray.copy(alpha = 0.5f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(periodColor.copy(alpha=0.1f)), contentAlignment = Alignment.Center) {
+                value = secondValue,
+                label = secondLabel,
+                iconContent = {
+                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(periodColor.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
                         Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(periodColor))
                     }
-                    Spacer(Modifier.weight(1f))
-                    Text(avgPeriodDuration, style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold))
-                    Text("Period Duration", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 }
-            }
+            )
         }
-        
+
         Spacer(Modifier.height(12.dp))
-        
+
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            // Stat 3: Cycles Tracked
-            Card(
+            val thirdValue = if (useSymptomCycleMode) "${symptomSummary.episodesTracked}" else "${cycleStats.cyclesTracked}"
+            val thirdLabel = if (useSymptomCycleMode) AppStrings.get("stat_symptom_cycles") else "Cycles Tracked"
+            StatMetricCard(
                 modifier = Modifier.weight(1f).aspectRatio(1.2f),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, Color.LightGray.copy(alpha = 0.5f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(fertileColor.copy(alpha=0.1f)), contentAlignment = Alignment.Center) {
+                value = thirdValue,
+                label = thirdLabel,
+                iconContent = {
+                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(fertileColor.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
                         Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(fertileColor))
                     }
-                    Spacer(Modifier.weight(1f))
-                    Text("$cyclesTracked", style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold))
-                    Text("Cycles Tracked", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 }
-            }
-            
-            // Stat 4: Prediction Accuracy
-            Card(
-                modifier = Modifier.weight(1f).aspectRatio(1.2f),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, Color.LightGray.copy(alpha = 0.5f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Box(modifier = Modifier.defaultMinSize(minWidth = 32.dp, minHeight = 32.dp).clip(RoundedCornerShape(8.dp)).background(fertileColor.copy(alpha = 0.1f)).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
-                            Text(accuracyStatus, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold), color = fertileColor)
-                        }
-                        // Pill Badge
-                        Box(modifier = Modifier.clip(CircleShape).background(fertileColor.copy(alpha = 0.1f)).padding(horizontal = 6.dp, vertical = 2.dp)) {
-                            Text(accuracyPercent, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold), color = fertileColor)
+            )
+
+            if (useSymptomCycleMode) {
+                StatMetricCard(
+                    modifier = Modifier.weight(1f).aspectRatio(1.2f),
+                    value = "${symptomSummary.totalSymptomDays}",
+                    label = AppStrings.get("stat_pain_cramps_days"),
+                    iconContent = {
+                        Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF9B7EBD).copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Healing, contentDescription = null, tint = Color(0xFF573B75), modifier = Modifier.size(16.dp))
                         }
                     }
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        text = accuracyStatus,
-                        style = if (accuracyStatus.length > 5) MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold) else MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text("Prediction Accuracy", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                )
+            } else {
+                Card(
+                    modifier = Modifier.weight(1f).aspectRatio(1.2f),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    border = BorderStroke(1.dp, Color.LightGray.copy(alpha = 0.5f))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Box(modifier = Modifier.defaultMinSize(minWidth = 32.dp, minHeight = 32.dp).clip(RoundedCornerShape(8.dp)).background(fertileColor.copy(alpha = 0.1f)).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
+                                Text(cycleStats.accuracyStatus, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold), color = fertileColor)
+                            }
+                            Box(modifier = Modifier.clip(CircleShape).background(fertileColor.copy(alpha = 0.1f)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                                Text(cycleStats.accuracyPercent, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold), color = fertileColor)
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            text = cycleStats.accuracyStatus,
+                            style = if (cycleStats.accuracyStatus.length > 5) MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold) else MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text("Prediction Accuracy", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    }
                 }
             }
         }
@@ -591,113 +735,89 @@ fun OwnerStatsGrid(entries: List<CycleEntry>, avgLength: Int) {
 }
 
 @Composable
-fun PartnerStatsGrid(entries: List<CycleEntry>, birthControl: com.bloom.db.BirthControl?, avgLength: Int, permissions: com.bloom.sync.PartnerPermissions) {
+fun PartnerStatsGrid(
+    cycleStats: CycleStats,
+    birthControl: BirthControl?,
+    avgLength: Int,
+    permissions: PartnerPermissions,
+    useSymptomCycleMode: Boolean = false,
+    symptomSummary: SymptomCycleSummary = SymptomCycleSummary.EMPTY
+) {
     val appColors = LocalAppColors.current
     val periodColor = appColors.primary
     val fertileColor = appColors.secondary
     val primaryVariant = appColors.primaryVariant
 
-    val sortedPeriodDates = androidx.compose.runtime.remember(entries) {
-        entries.filter { (it.intensity ?: 0) > 0 }.mapNotNull { runCatching { kotlinx.datetime.LocalDate.parse(it.date) }.getOrNull() }.sorted()
-    }
-    val cycleStarts = androidx.compose.runtime.remember(sortedPeriodDates) {
-        if (sortedPeriodDates.isEmpty()) emptyList() else {
-            val starts = mutableListOf<kotlinx.datetime.LocalDate>()
-            starts.add(sortedPeriodDates[0])
-            for (i in 1 until sortedPeriodDates.size) {
-                if (sortedPeriodDates[i].toEpochDays() - sortedPeriodDates[i-1].toEpochDays() > 7L) {
-                    starts.add(sortedPeriodDates[i])
-                }
-            }
-            starts
-        }
-    }
-    val cyclesTracked = cycleStarts.size
-    val avgPeriodDuration = androidx.compose.runtime.remember(sortedPeriodDates) {
-        if (sortedPeriodDates.isEmpty()) "--" else {
-            val durations = mutableListOf<Int>()
-            var currentDuration = 1
-            for (i in 1 until sortedPeriodDates.size) {
-                val gap = sortedPeriodDates[i].toEpochDays() - sortedPeriodDates[i-1].toEpochDays()
-                if (gap in 1L..3L) {
-                    currentDuration += gap.toInt()
-                } else if (gap > 7L) {
-                    durations.add(currentDuration)
-                    currentDuration = 1
-                }
-            }
-            durations.add(currentDuration)
-            if (durations.isEmpty()) "--" else (durations.sum() / durations.size).toString()
-        }
-    }
-
     Column {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            // Stat 1: Avg. Cycle Length
-            Card(
+            val firstValue = when {
+                useSymptomCycleMode -> if (permissions.shareCyclePhase && permissions.shareSymptomsMoods && symptomSummary.hasPredictedInterval) "${symptomSummary.estimatedCycleLength}" else "??"
+                permissions.shareCyclePhase -> if (avgLength == 0) "--" else "$avgLength"
+                else -> "??"
+            }
+            val firstLabel = if (useSymptomCycleMode) AppStrings.get("stat_avg_symptom_cycle") else "Avg. Cycle Length"
+            StatMetricCard(
                 modifier = Modifier.weight(1f).aspectRatio(1.2f),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, Color.LightGray.copy(alpha = 0.5f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(periodColor.copy(alpha=0.1f)), contentAlignment = Alignment.Center) {
+                value = firstValue,
+                label = firstLabel,
+                iconContent = {
+                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(periodColor.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
                         Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null, tint = periodColor, modifier = Modifier.size(16.dp))
                     }
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        if (permissions.shareCyclePhase) (if (avgLength == 0) "--" else "$avgLength") else "??",
-                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Text("Avg. Cycle Length", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 }
+            )
+
+            val secondValue = when {
+                useSymptomCycleMode -> if (permissions.shareSymptomsMoods) symptomSummary.avgEpisodeDuration else "??"
+                permissions.shareCyclePhase -> cycleStats.avgPeriodDuration
+                else -> "??"
             }
-            
-            // Stat 2: Period Duration
-            Card(
+            val secondLabel = if (useSymptomCycleMode) AppStrings.get("stat_avg_symptom_days") else "Period Duration"
+            StatMetricCard(
                 modifier = Modifier.weight(1f).aspectRatio(1.2f),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, Color.LightGray.copy(alpha = 0.5f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(periodColor.copy(alpha=0.1f)), contentAlignment = Alignment.Center) {
+                value = secondValue,
+                label = secondLabel,
+                iconContent = {
+                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(periodColor.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
                         Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(periodColor))
                     }
-                    Spacer(Modifier.weight(1f))
-                    Text(if (permissions.shareCyclePhase) (if (avgPeriodDuration == "--") "--" else avgPeriodDuration) else "??", style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold))
-                    Text("Period Duration", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 }
-            }
+            )
         }
-        
+
         Spacer(Modifier.height(12.dp))
-        
+
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            // Stat 3: Cycles Tracked (Previously incorrectly named Flow Intensity)
-            Card(
+            val cyclesText = when {
+                useSymptomCycleMode -> if (permissions.shareSymptomsMoods) "${symptomSummary.episodesTracked}" else "Not shared"
+                permissions.shareCyclePhase -> "${cycleStats.cyclesTracked}"
+                else -> "Not shared"
+            }
+            val thirdLabel = if (useSymptomCycleMode) AppStrings.get("stat_symptom_cycles") else "Cycles Tracked"
+            StatMetricCard(
                 modifier = Modifier.weight(1f).aspectRatio(1.2f),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, Color.LightGray.copy(alpha = 0.5f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(fertileColor.copy(alpha=0.1f)), contentAlignment = Alignment.Center) {
+                value = cyclesText,
+                label = thirdLabel,
+                iconContent = {
+                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(fertileColor.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
                         Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(fertileColor))
                     }
-                    Spacer(Modifier.weight(1f))
-                    val cyclesText = if (permissions.shareCyclePhase) "$cyclesTracked" else "Not shared"
-                    Text(
-                        text = cyclesText,
-                        style = if (cyclesText.length > 5) MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold) else MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text("Cycles Tracked", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 }
+            )
+
+            val isBcActive = birthControl != null &&
+                birthControl.isActive != false &&
+                !birthControl.type.equals("None", ignoreCase = true)
+            val bcText = if (permissions.shareBirthControl) {
+                if (isBcActive) birthControl!!.type else "None"
+            } else {
+                "Not shared"
             }
-            
-            // Stat 4: Birth Control
+            val bcSubtitle = if (permissions.shareBirthControl && isBcActive && !birthControl?.reminderTime.isNullOrBlank()) {
+                "Birth Control · ${birthControl!!.reminderTime}"
+            } else {
+                "Birth Control"
+            }
             Card(
                 modifier = Modifier.weight(1f).aspectRatio(1.2f),
                 shape = RoundedCornerShape(16.dp),
@@ -705,29 +825,16 @@ fun PartnerStatsGrid(entries: List<CycleEntry>, birthControl: com.bloom.db.Birth
                 border = BorderStroke(1.dp, Color.LightGray.copy(alpha = 0.5f))
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(primaryVariant.copy(alpha=0.1f)), contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(primaryVariant.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
                         Icon(Icons.Default.HealthAndSafety, contentDescription = null, tint = primaryVariant, modifier = Modifier.size(16.dp))
                     }
                     Spacer(Modifier.weight(1f))
-                    val isBcActive = birthControl != null &&
-                        birthControl.isActive != false &&
-                        !birthControl.type.equals("None", ignoreCase = true)
-                    val bcText = if (permissions.shareBirthControl) {
-                        if (isBcActive) birthControl!!.type else "None"
-                    } else {
-                        "Not shared"
-                    }
                     Text(
                         text = bcText,
                         style = if (bcText.length > 8) MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold) else MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val bcSubtitle = if (permissions.shareBirthControl && isBcActive && !birthControl?.reminderTime.isNullOrBlank()) {
-                        "Birth Control · ${birthControl!!.reminderTime}"
-                    } else {
-                        "Birth Control"
-                    }
                     Text(
                         text = bcSubtitle,
                         style = MaterialTheme.typography.bodySmall,
@@ -737,6 +844,39 @@ fun PartnerStatsGrid(entries: List<CycleEntry>, birthControl: com.bloom.db.Birth
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun StatMetricCard(
+    modifier: Modifier,
+    value: String,
+    label: String,
+    iconContent: @Composable () -> Unit
+) {
+    Card(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = BorderStroke(1.dp, Color.LightGray.copy(alpha = 0.5f))
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            iconContent()
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = value,
+                style = if (value.length > 5) MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold) else MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.Gray,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

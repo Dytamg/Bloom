@@ -3,6 +3,7 @@ package com.bloom.ui
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -17,6 +18,7 @@ import androidx.compose.ui.unit.IntOffset
 
 private const val ENTER_DURATION_MS = 220
 private const val EXIT_DURATION_MS = 180
+private val EmphasizedDecelerate = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
 
 private fun screenDepth(screen: Screen): Int = when (screen) {
     is Screen.PartnerPermissions, is Screen.PartnerSettings -> 1
@@ -31,40 +33,27 @@ private fun screenOrder(screen: Screen): Int = when (screen) {
 }
 
 /**
- * Hierarchical and directional screen transition for [Screen] destinations.
- * Sub-menus push/pop along the horizontal axis while peer tabs slide directionally.
+ * Pure translation-only horizontal transition for [Screen] destinations.
+ * Avoiding alpha crossfade eliminates offscreen saveLayer compositing and prevents
+ * transparent screen bleed-through between tabs.
  */
 fun bloomScreenTransition(initial: Screen, target: Screen): ContentTransform {
-    val slideSpec = tween<IntOffset>(durationMillis = ENTER_DURATION_MS, easing = FastOutSlowInEasing)
-    val exitSlideSpec = tween<IntOffset>(durationMillis = EXIT_DURATION_MS, easing = FastOutSlowInEasing)
-    val fadeInSpec = tween<Float>(durationMillis = ENTER_DURATION_MS, easing = FastOutSlowInEasing)
-    val fadeOutSpec = tween<Float>(durationMillis = EXIT_DURATION_MS, easing = FastOutSlowInEasing)
+    val slideSpec = tween<IntOffset>(durationMillis = ENTER_DURATION_MS, easing = EmphasizedDecelerate)
 
     val initialDepth = screenDepth(initial)
     val targetDepth = screenDepth(target)
 
     return when {
-        targetDepth > initialDepth -> {
-            (slideInHorizontally(slideSpec) { it / 4 } + fadeIn(fadeInSpec))
-                .togetherWith(slideOutHorizontally(exitSlideSpec) { -it / 8 } + fadeOut(fadeOutSpec))
+        targetDepth > initialDepth || (targetDepth == initialDepth && screenOrder(target) > screenOrder(initial)) -> {
+            slideInHorizontally(slideSpec) { it }
+                .togetherWith(slideOutHorizontally(slideSpec) { -it })
         }
-        targetDepth < initialDepth -> {
-            (slideInHorizontally(slideSpec) { -it / 8 } + fadeIn(fadeInSpec))
-                .togetherWith(slideOutHorizontally(exitSlideSpec) { it / 4 } + fadeOut(fadeOutSpec))
+        targetDepth < initialDepth || screenOrder(target) < screenOrder(initial) -> {
+            slideInHorizontally(slideSpec) { -it }
+                .togetherWith(slideOutHorizontally(slideSpec) { it })
         }
         else -> {
-            val direction = screenOrder(target).compareTo(screenOrder(initial))
-            when {
-                direction > 0 -> {
-                    (slideInHorizontally(slideSpec) { it / 8 } + fadeIn(fadeInSpec))
-                        .togetherWith(slideOutHorizontally(exitSlideSpec) { -it / 8 } + fadeOut(fadeOutSpec))
-                }
-                direction < 0 -> {
-                    (slideInHorizontally(slideSpec) { -it / 8 } + fadeIn(fadeInSpec))
-                        .togetherWith(slideOutHorizontally(exitSlideSpec) { it / 8 } + fadeOut(fadeOutSpec))
-                }
-                else -> fadeIn(fadeInSpec).togetherWith(fadeOut(fadeOutSpec))
-            }
+            EnterTransition.None.togetherWith(ExitTransition.None)
         }
     }
 }

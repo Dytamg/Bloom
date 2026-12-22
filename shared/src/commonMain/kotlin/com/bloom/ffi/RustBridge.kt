@@ -16,6 +16,11 @@ expect class RustBridge {
     fun getPartnerPermissions(): PartnerPermissions
     fun generateRandomKey(): ByteArray
     fun getCyclePredictions(history: List<com.bloom.db.CycleEntry>): com.bloom.tracker.CyclePredictionResult
+    fun analyzeSymptomCycle(
+        history: List<com.bloom.db.CycleEntry>,
+        latestBleedingDate: String?,
+        priorCycleLength: Int
+    ): com.bloom.tracker.SymptomCycleAnalysisResult
 
     fun encryptForSync(payloadJson: String, sharedKeyBase64: String): String
     fun decryptFromSync(encryptedBase64: String, sharedKeyBase64: String): String

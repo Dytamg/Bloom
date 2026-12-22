@@ -766,8 +766,70 @@ fun AppContent(
                     onIncrementPermsVersion()
                 }
             }
-            val partnerPerms = remember(currentScreen, latestEntries, birthControl, pregnancyTests, permsVersion) {
+            val partnerPerms = remember(latestEntries, birthControl, pregnancyTests, permsVersion) {
                 rustBridge.getPartnerPermissions()
+            }
+            var hasPlayedRingSweep by remember(state) { mutableStateOf(false) }
+            val dashboardComputation by produceState(
+                initialValue = com.bloom.tracker.DashboardComputation.INITIAL,
+                key1 = latestEntries,
+                key2 = birthControl,
+                key3 = partnerPerms
+            ) {
+                value = withContext(Dispatchers.Default) {
+                    val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
+                    val cycleStats = com.bloom.tracker.computeCycleStats(latestEntries, today)
+                    val bleedingAnalysis = cycleTracker.analyzeHistory(latestEntries)
+                    val phase = com.bloom.tracker.resolveDashboardCyclePhase(
+                        isPartner = state.isPartner,
+                        shareCyclePhase = partnerPerms.shareCyclePhase,
+                        latestCycleStartDate = cycleStats.latestCycleStartDate,
+                        avgLength = bleedingAnalysis.averageLength,
+                        calculatePhase = { startDate, length -> rustBridge.calculatePhase(startDate, length) }
+                    )
+                    val useSymptomMode = com.bloom.tracker.shouldUseSymptomCycleMode(
+                        birthControl = birthControl,
+                        cycleStats = cycleStats,
+                        bleedingAvgLength = bleedingAnalysis.averageLength,
+                        isPartnerView = state.isPartner,
+                        shareCyclePhase = partnerPerms.shareCyclePhase
+                    )
+                    val includeSymptoms = !state.isPartner || partnerPerms.shareSymptomsMoods
+                    val symptomSummary = if (useSymptomMode && includeSymptoms) {
+                        val rustSymptomAnalysis = cycleTracker.analyzeSymptomCycle(
+                            entries = latestEntries,
+                            latestBleedingDate = cycleStats.latestBleedingDate,
+                            priorCycleLength = bleedingAnalysis.averageLength
+                        )
+                        com.bloom.tracker.SymptomCycleSummary.fromRustAnalysis(
+                            result = rustSymptomAnalysis,
+                            includeSymptoms = true
+                        )
+                    } else {
+                        com.bloom.tracker.SymptomCycleSummary.EMPTY
+                    }
+                    val visualState = com.bloom.tracker.resolveDashboardVisualState(
+                        isPartnerView = state.isPartner,
+                        shareCyclePhase = partnerPerms.shareCyclePhase,
+                        isLoading = false,
+                        hasEntries = latestEntries.isNotEmpty(),
+                        currentPhase = phase,
+                        bleedingCycleStats = cycleStats,
+                        bleedingAvgLength = bleedingAnalysis.averageLength,
+                        useSymptomCycleMode = useSymptomMode,
+                        symptomSummary = symptomSummary,
+                        isCopperIud = com.bloom.tracker.isCopperIudMethod(birthControl)
+                    )
+                    com.bloom.tracker.DashboardComputation(
+                        isLoading = false,
+                        bleedingAnalysis = bleedingAnalysis,
+                        cycleStats = cycleStats,
+                        currentPhase = phase,
+                        useSymptomCycleMode = useSymptomMode,
+                        symptomSummary = symptomSummary,
+                        visualState = visualState
+                    )
+                }
             }
 
             // Auto-Refresh on Unlock + Foreground Partner Polling
@@ -1166,25 +1228,31 @@ fun AppContent(
                             label = "TabMenuSlideTransition",
                             modifier = Modifier.fillMaxSize()
                         ) { targetScreen ->
+                            Box(modifier = Modifier.fillMaxSize().background(appColors.background)) {
+                            val isNoBleedDefault = dashboardComputation.useSymptomCycleMode ||
+                                (latestEntries.none { (it.intensity ?: 0) > 0 } &&
+                                    com.bloom.tracker.isAmenorrheicBirthControl(birthControl))
                             when (targetScreen) {
                                 is Screen.Home -> MainDashboard(
-                                    rustBridge = rustBridge,
                                     cycleTracker = cycleTracker,
-                                    entries = latestEntries,
                                     birthControl = birthControl,
                                     userId = userId,
                                     isPartnerView = state.isPartner,
                                     syncManager = syncManager,
                                     partnerPerms = partnerPerms,
                                     onSyncComplete = { onIncrementPermsVersion() },
-                                    queries = cycleQueries,
+                                    allReminders = allReminders,
+                                    dashboardComputation = dashboardComputation,
+                                    hasPlayedRingSweep = hasPlayedRingSweep,
+                                    onInitialSweepStarted = { hasPlayedRingSweep = true },
+                                    onOpenHub = { onScreenChange(Screen.Hub) },
                                     onLogClick = {
-                                        if (latestEntries.none { (it.intensity ?: 0) > 0 }) {
+                                        if (latestEntries.none { (it.intensity ?: 0) > 0 } || isNoBleedDefault) {
                                             val todayStr = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date.toString()
                                             editingEntry = CycleEntry(
                                                 id = 0L,
                                                 date = todayStr,
-                                                intensity = 3,
+                                                intensity = if (isNoBleedDefault) 0 else 3,
                                                 notes = "",
                                                 sexualRelations = null,
                                                 painLevel = null,
@@ -1248,7 +1316,8 @@ fun AppContent(
                                                 if (!state.isPartner) {
                                                     cycleTracker.deletePregnancyTest(test.date)
                                                 }
-                                            }
+                                            },
+                                            defaultLogIntensity = if (isNoBleedDefault) 0 else 3
                                         )
                                     }
                                 }
@@ -1348,6 +1417,7 @@ fun AppContent(
                                     activeProviderMode = syncProviderMode,
                                     onProviderModeChanged = onProviderModeChanged
                                 )
+                            }
                             }
                         }
                     } // Column

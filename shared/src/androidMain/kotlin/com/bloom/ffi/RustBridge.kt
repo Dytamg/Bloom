@@ -40,6 +40,11 @@ actual class RustBridge {
     private external fun get_partner_permissions_json(): String?
     private external fun generate_random_key(): ByteArray?
     private external fun calculateNextCycleNative(historyJson: String): String?
+    private external fun analyze_symptom_cycle(
+        historyJson: String,
+        latestBleedingDate: String,
+        priorCycleLength: Int
+    ): String?
     private external fun encrypt_for_sync(payloadJson: String, sharedKeyBase64: String): String?
     private external fun decrypt_from_sync(encryptedBase64: String, sharedKeyBase64: String): String?
 
@@ -73,6 +78,37 @@ actual class RustBridge {
         } catch (_: Exception) {
             com.bloom.tracker.CyclePredictionResult()
         }
+    }
+
+    actual fun analyzeSymptomCycle(
+        history: List<com.bloom.db.CycleEntry>,
+        latestBleedingDate: String?,
+        priorCycleLength: Int
+    ): com.bloom.tracker.SymptomCycleAnalysisResult {
+        if (!isLoaded) return com.bloom.tracker.SymptomCycleAnalysisResult()
+        @kotlinx.serialization.Serializable
+        data class SymptomRow(
+            val date: String,
+            val intensity: Int,
+            val painLevel: Int?,
+            val symptoms: String?
+        )
+        val payload = history.map {
+            SymptomRow(it.date, it.intensity ?: 0, it.painLevel, it.symptoms)
+        }
+        val jsonPayload = com.bloom.utils.AppJson.encodeToString(
+            kotlinx.serialization.builtins.ListSerializer(SymptomRow.serializer()),
+            payload
+        )
+        val resultJson = runCatching {
+            analyze_symptom_cycle(jsonPayload, latestBleedingDate.orEmpty(), priorCycleLength)
+        }.getOrNull() ?: return com.bloom.tracker.SymptomCycleAnalysisResult()
+        return runCatching {
+            com.bloom.utils.AppJson.decodeFromString(
+                com.bloom.tracker.SymptomCycleAnalysisResult.serializer(),
+                resultJson
+            )
+        }.getOrDefault(com.bloom.tracker.SymptomCycleAnalysisResult())
     }
 
     actual fun calculatePhase(lastPeriodDate: String, avgLength: Int): String {

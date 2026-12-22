@@ -9,34 +9,86 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+
+private const val MAX_BREATH_SCALE = 1.35f
+
+data class CycleRingLayout(
+    val canvasInsetPx: Float,
+    val trackRadius: Float,
+    val arcTopLeftOffset: Float,
+    val arcDiameter: Float
+)
+
+/**
+ * Computes the inset ring radius so the stroke, phase ticks, day dot, and max
+ * breathing glow always fit strictly inside the canvas bounds without cropping.
+ */
+fun computeCycleRingLayout(
+    canvasSizePx: Float,
+    strokeWidthPx: Float,
+    baseDotRadiusPx: Float,
+    maxBreathScale: Float = MAX_BREATH_SCALE
+): CycleRingLayout {
+    val maxOuterAuraRadius = baseDotRadiusPx * 2.2f * maxBreathScale
+    val maxOuterTickExtent = strokeWidthPx * 0.7f
+    val densityMargin = strokeWidthPx * 0.2f
+    val requiredInset = maxOf(maxOuterAuraRadius, maxOuterTickExtent, strokeWidthPx / 2f) + densityMargin
+    val halfCanvas = (canvasSizePx / 2f).coerceAtLeast(1f)
+    val safeInset = requiredInset.coerceIn(0f, (halfCanvas - 1f).coerceAtLeast(0f))
+    val trackRadius = (halfCanvas - safeInset).coerceAtLeast(1f)
+    return CycleRingLayout(
+        canvasInsetPx = safeInset,
+        trackRadius = trackRadius,
+        arcTopLeftOffset = halfCanvas - trackRadius,
+        arcDiameter = trackRadius * 2f
+    )
+}
 
 @Composable
-fun CyclePhaseVisualizer(phase: String, currentDay: Int, totalDays: Int) {
-    val progress = if (totalDays > 0) currentDay.toFloat() / totalDays.toFloat() else 0f
-    
-    // Smooth tween progress sweep on initial composition (FastOutSlowInEasing)
-    var animationStarted by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        animationStarted = true
+fun CyclePhaseVisualizer(
+    phase: String,
+    currentDay: Int,
+    totalDays: Int,
+    isSymptomCycleMode: Boolean = false,
+    subtitleOverride: String? = null,
+    showProgressArc: Boolean = true,
+    animateOnMount: Boolean = true,
+    onInitialSweepStarted: () -> Unit = {}
+) {
+    val targetProgress = if (showProgressArc && totalDays > 0) {
+        (currentDay.toFloat() / totalDays.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    // Play the sweep only on initial dashboard mount so returning from other tabs renders cleanly.
+    var animationStarted by remember { mutableStateOf(!animateOnMount) }
+    LaunchedEffect(animateOnMount) {
+        if (animateOnMount && !animationStarted) {
+            animationStarted = true
+            onInitialSweepStarted()
+        }
     }
     val animatedProgress by animateFloatAsState(
-        targetValue = if (animationStarted) progress.coerceIn(0f, 1f) else 0f,
-        animationSpec = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
+        targetValue = if (animationStarted) targetProgress else 0f,
+        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
         label = "CycleProgressSweep"
     )
 
-    // Gentle breathing glow animation on active current-day indicator dot
+    // Gentle breathing glow animation on active current-day indicator dot (draw-phase only)
     val infiniteTransition = rememberInfiniteTransition(label = "DotBreathingTransition")
     val breathScale by infiniteTransition.animateFloat(
         initialValue = 0.85f,
-        targetValue = 1.35f,
+        targetValue = MAX_BREATH_SCALE,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
@@ -53,17 +105,19 @@ fun CyclePhaseVisualizer(phase: String, currentDay: Int, totalDays: Int) {
         label = "DotBreathAlpha"
     )
 
-    // Harmonic 4-phase arc color palette
-    val menstrualColor = Color(0xFFD48C95)   // Gentle Rose / Coral (Days 1–5)
-    val follicularColor = Color(0xFFE8A598)  // Warm Peach / Apricot (Days 6 to Fertile Start)
-    val fertileColor = Color(0xFF88BC8F)     // Soft Sage / Mint Green (Fertile Window / Ovulation)
-    val lutealColor = Color(0xFFB5838D)      // Delicate Lavender / Mauve (Post-ovulation to cycle end)
+    // Harmonic 4-phase arc color palette + calm lavender palette for non-bleeding symptom cycles
+    val menstrualColor = Color(0xFFD48C95)
+    val follicularColor = Color(0xFFE8A598)
+    val fertileColor = Color(0xFF88BC8F)
+    val lutealColor = Color(0xFFB5838D)
+    val symptomColor = Color(0xFF9B7EBD)
 
     // WCAG AA (>= 4.5:1) high-contrast text palette for phase subtitle on light backgrounds
     val menstrualTextColor = Color(0xFF8C3B47)
     val follicularTextColor = Color(0xFF8A4A3B)
     val fertileTextColor = Color(0xFF2E6B38)
     val lutealTextColor = Color(0xFF6E3F4B)
+    val symptomTextColor = Color(0xFF573B75)
 
     val safeTotal = kotlin.math.max(21, totalDays).toFloat()
     val ovulationDay = kotlin.math.max(7f, safeTotal - 14f)
@@ -71,17 +125,20 @@ fun CyclePhaseVisualizer(phase: String, currentDay: Int, totalDays: Int) {
     val fertileStart = kotlin.math.max(menstrualEnd, ovulationDay - 4f)
     val fertileEnd = kotlin.math.min(safeTotal, ovulationDay + 2f)
 
-    // Dynamic active phase color & WCAG AA subtitle color resolution
-    val (activePhaseColor, activePhaseTextColor) = when {
-        phase.contains("Menstrual", ignoreCase = true) || phase.contains("Period", ignoreCase = true) -> menstrualColor to menstrualTextColor
-        phase.contains("Follicular", ignoreCase = true) -> follicularColor to follicularTextColor
-        phase.contains("Ovulat", ignoreCase = true) || phase.contains("Fertil", ignoreCase = true) -> fertileColor to fertileTextColor
-        phase.contains("Luteal", ignoreCase = true) -> lutealColor to lutealTextColor
-        currentDay in 1..menstrualEnd.toInt() -> menstrualColor to menstrualTextColor
-        currentDay <= fertileStart.toInt() -> follicularColor to follicularTextColor
-        currentDay <= fertileEnd.toInt() -> fertileColor to fertileTextColor
-        currentDay > fertileEnd.toInt() && currentDay <= safeTotal -> lutealColor to lutealTextColor
-        else -> menstrualColor to menstrualTextColor
+    val (activePhaseColor, activePhaseTextColor) = if (isSymptomCycleMode) {
+        symptomColor to symptomTextColor
+    } else {
+        when {
+            phase.contains("Menstrual", ignoreCase = true) || phase.contains("Period", ignoreCase = true) -> menstrualColor to menstrualTextColor
+            phase.contains("Follicular", ignoreCase = true) -> follicularColor to follicularTextColor
+            phase.contains("Ovulat", ignoreCase = true) || phase.contains("Fertil", ignoreCase = true) -> fertileColor to fertileTextColor
+            phase.contains("Luteal", ignoreCase = true) -> lutealColor to lutealTextColor
+            currentDay in 1..menstrualEnd.toInt() -> menstrualColor to menstrualTextColor
+            currentDay <= fertileStart.toInt() -> follicularColor to follicularTextColor
+            currentDay <= fertileEnd.toInt() -> fertileColor to fertileTextColor
+            currentDay > fertileEnd.toInt() && currentDay <= safeTotal -> lutealColor to lutealTextColor
+            else -> menstrualColor to menstrualTextColor
+        }
     }
 
     data class PhaseSegment(val color: Color, val startDay: Float, val endDay: Float)
@@ -97,29 +154,69 @@ fun CyclePhaseVisualizer(phase: String, currentDay: Int, totalDays: Int) {
         listOf(0f, menstrualEnd, fertileStart, fertileEnd).distinct()
     }
 
+    val subtitleText = subtitleOverride ?: if (totalDays > 0) "of $totalDays days" else ""
+    val semanticDescription = when {
+        isSymptomCycleMode && subtitleText.isNotBlank() -> "$currentDay $subtitleText, $phase"
+        totalDays > 0 -> "Day $currentDay of $totalDays days, $phase"
+        else -> "Day $currentDay, $phase"
+    }
+    val dayNumberStyle = when {
+        currentDay >= 1000 -> MaterialTheme.typography.headlineLarge
+        currentDay >= 100 -> MaterialTheme.typography.displaySmall
+        else -> MaterialTheme.typography.displayMedium
+    }.copy(fontWeight = FontWeight.Bold)
+
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(224.dp)
+            .widthIn(max = 256.dp)
+            .fillMaxWidth()
+            .aspectRatio(1f)
             .clearAndSetSemantics {
-                contentDescription = if (totalDays > 0) {
-                    "Day $currentDay of $totalDays days, $phase"
-                } else {
-                    "Day $currentDay, $phase"
-                }
+                contentDescription = semanticDescription
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val strokeWidth = 8.dp.toPx()
+            val baseDotRadius = 5.dp.toPx()
+            val layout = computeCycleRingLayout(
+                canvasSizePx = size.minDimension,
+                strokeWidthPx = strokeWidth,
+                baseDotRadiusPx = baseDotRadius,
+                maxBreathScale = MAX_BREATH_SCALE
+            )
+            val trackRadius = layout.trackRadius
+            val arcTopLeft = Offset(layout.arcTopLeftOffset, layout.arcTopLeftOffset)
+            val arcSize = Size(layout.arcDiameter, layout.arcDiameter)
+            val strokeStyle = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
 
-            if (totalDays <= 0) {
-                // Fallback track when cycle length is unknown
+            if (isSymptomCycleMode) {
+                // Single calm ring without misleading ovulation/fertile segments
+                drawCircle(
+                    color = symptomColor.copy(alpha = 0.22f),
+                    radius = trackRadius,
+                    center = center,
+                    style = Stroke(width = strokeWidth)
+                )
+                if (showProgressArc && animatedProgress > 0f) {
+                    drawArc(
+                        color = symptomColor,
+                        startAngle = -90f,
+                        sweepAngle = animatedProgress * 360f,
+                        useCenter = false,
+                        topLeft = arcTopLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                    )
+                }
+            } else if (totalDays <= 0) {
                 drawCircle(
                     color = Color.LightGray.copy(alpha = 0.25f),
+                    radius = trackRadius,
+                    center = center,
                     style = Stroke(width = strokeWidth)
                 )
             } else {
-                // 1. Draw 4 background phase segments around single dial track at soft gentle opacity (0.25f)
                 segments.forEach { seg ->
                     if (seg.endDay > seg.startDay) {
                         val segStartAngle = -90f + (seg.startDay / safeTotal) * 360f
@@ -129,12 +226,13 @@ fun CyclePhaseVisualizer(phase: String, currentDay: Int, totalDays: Int) {
                             startAngle = segStartAngle,
                             sweepAngle = segSweepAngle,
                             useCenter = false,
-                            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+                            topLeft = arcTopLeft,
+                            size = arcSize,
+                            style = strokeStyle
                         )
                     }
                 }
 
-                // 2. Active progress arc sweeping over segments at full vibrant opacity with matching phase colors
                 if (animatedProgress > 0f) {
                     val currentProgressDay = animatedProgress * safeTotal
                     segments.forEach { seg ->
@@ -148,15 +246,15 @@ fun CyclePhaseVisualizer(phase: String, currentDay: Int, totalDays: Int) {
                                     startAngle = segStartAngle,
                                     sweepAngle = activeSweepAngle,
                                     useCenter = false,
-                                    style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+                                    topLeft = arcTopLeft,
+                                    size = arcSize,
+                                    style = strokeStyle
                                 )
                             }
                         }
                     }
                 }
 
-                // 2b. Subtle non-color phase boundary tick marks between the 4 phase arcs
-                val trackRadius = size.minDimension / 2f
                 val innerTickRadius = trackRadius - strokeWidth * 0.7f
                 val outerTickRadius = trackRadius + strokeWidth * 0.7f
                 boundaryDays.forEach { boundaryDay ->
@@ -182,39 +280,29 @@ fun CyclePhaseVisualizer(phase: String, currentDay: Int, totalDays: Int) {
                 }
             }
 
-            // 3. Active current-day indicator dot with gentle breathing glow aura using active phase color
-            if (currentDay > 0 && animatedProgress > 0.005f) {
+            if (showProgressArc && currentDay > 0 && animatedProgress > 0.005f) {
                 val currentAngle = -90f + 360f * animatedProgress
                 val angleRad = (currentAngle * kotlin.math.PI / 180.0)
-                val radius = size.minDimension / 2f
-                val dotX = center.x + radius * kotlin.math.cos(angleRad).toFloat()
-                val dotY = center.y + radius * kotlin.math.sin(angleRad).toFloat()
-                val dotCenter = Offset(dotX, dotY)
+                val dotCenter = Offset(
+                    center.x + trackRadius * kotlin.math.cos(angleRad).toFloat(),
+                    center.y + trackRadius * kotlin.math.sin(angleRad).toFloat()
+                )
 
-                val baseDotRadius = 5.dp.toPx()
-
-                // Outer gentle breathing glow aura
                 drawCircle(
                     color = activePhaseColor.copy(alpha = breathAlpha * 0.4f),
                     radius = baseDotRadius * 2.2f * breathScale,
                     center = dotCenter
                 )
-
-                // Inner breathing glow aura
                 drawCircle(
                     color = activePhaseColor.copy(alpha = breathAlpha * 0.7f),
                     radius = baseDotRadius * 1.5f * breathScale,
                     center = dotCenter
                 )
-
-                // Outer dot rim (Crisp white border for contrast against track/arc)
                 drawCircle(
                     color = Color.White,
                     radius = baseDotRadius + 1.5.dp.toPx(),
                     center = dotCenter
                 )
-
-                // Inner solid dot in active phase color
                 drawCircle(
                     color = activePhaseColor,
                     radius = baseDotRadius,
@@ -222,23 +310,32 @@ fun CyclePhaseVisualizer(phase: String, currentDay: Int, totalDays: Int) {
                 )
             }
         }
-        
-        // Center text
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 32.dp)
+        ) {
             Text(
                 text = currentDay.toString(),
-                style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold),
-                color = Color(0xFF3E3636)
+                style = dayNumberStyle,
+                color = Color(0xFF3E3636),
+                maxLines = 1
             )
-            Text(
-                text = "of $totalDays days",
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF5C5C5C)
-            )
+            if (subtitleText.isNotBlank()) {
+                Text(
+                    text = subtitleText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF5C5C5C),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2
+                )
+            }
             Text(
                 text = phase,
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = activePhaseTextColor,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 modifier = Modifier.padding(top = 4.dp)
             )
         }

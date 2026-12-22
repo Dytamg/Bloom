@@ -375,20 +375,39 @@ class CycleTracker(
         }
     }
 
-    fun analyzeHistory(entries: List<CycleEntry>): CycleAnalysis {
-        val periodEntries = entries.filter { (it.intensity ?: 0) > 0 }
-        if (periodEntries.isEmpty()) {
+    private fun analyzeDateStrings(dates: List<String>): CycleAnalysis {
+        if (dates.isEmpty()) {
             return CycleAnalysis(28, false)
         }
 
-        val datesCsv = periodEntries.map { it.date }.sortedDescending().joinToString(",")
+        val datesCsv = dates.sortedDescending().joinToString(",")
         val result = rustBridge.analyzeCycleHistory(datesCsv)
 
         return try {
             val prediction = AppJson.decodeFromString<CyclePrediction>(result)
             CycleAnalysis(prediction.estimated_length_days, prediction.is_irregular)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             CycleAnalysis(28, false)
         }
     }
+
+    fun analyzeHistory(entries: List<CycleEntry>): CycleAnalysis =
+        analyzeDateStrings(entries.filter { (it.intensity ?: 0) > 0 }.map { it.date })
+
+    fun analyzeSymptomHistory(
+        entries: List<CycleEntry>,
+        latestBleedingDate: LocalDate?
+    ): CycleAnalysis = analyzeDateStrings(
+        extractPostBleedSymptomDates(entries, latestBleedingDate).map { it.toString() }
+    )
+
+    fun analyzeSymptomCycle(
+        entries: List<CycleEntry>,
+        latestBleedingDate: LocalDate?,
+        priorCycleLength: Int
+    ): SymptomCycleAnalysisResult = rustBridge.analyzeSymptomCycle(
+        history = entries,
+        latestBleedingDate = latestBleedingDate?.toString(),
+        priorCycleLength = priorCycleLength
+    )
 }

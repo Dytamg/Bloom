@@ -174,14 +174,14 @@ pub struct SyncPayload {
     pub partner_permissions: Option<PartnerPermissions>,
 }
 
-fn parse_iso_date(s: &str) -> Option<Date> {
+pub(crate) fn parse_iso_date(s: &str) -> Option<Date> {
     if s.len() != 10 {
         return None;
     }
     s.parse::<Date>().ok()
 }
 
-fn days_between(start: Date, end: Date) -> i64 {
+pub(crate) fn days_between(start: Date, end: Date) -> i64 {
     start.until(end).map_or(0, |span| i64::from(span.get_days()))
 }
 

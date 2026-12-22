@@ -275,6 +275,21 @@ fun BirthControlTab(
                                 Text(recommendation, style = MaterialTheme.typography.bodyMedium, color = Color.DarkGray)
                             }
                         }
+                        if (com.bloom.tracker.isCopperIudMethod(activeBc)) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = AppStrings.get("copper_iud_safety_note"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF9A3412)
+                            )
+                        } else if (com.bloom.tracker.isAmenorrheicBirthControl(activeBc)) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = AppStrings.get("iud_auto_symptom_note"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF573B75)
+                            )
+                        }
                     }
                 }
             } else if (isPartner) {

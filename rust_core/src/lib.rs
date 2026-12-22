@@ -2,10 +2,12 @@ pub mod crypto;
 pub mod domain;
 pub mod jni_bridge;
 pub mod prediction_engine;
+pub mod symptom_cycle;
 
 pub use crypto::*;
 pub use domain::*;
 pub use jni_bridge::*;
+pub use symptom_cycle::*;
 
 #[cfg(test)]
 pub(crate) mod tests {

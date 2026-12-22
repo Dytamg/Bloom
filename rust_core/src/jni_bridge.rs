@@ -13,6 +13,7 @@ use crate::domain::{
     analyze_cycle_history_internal, calculate_next_cycle_native_internal, calculate_phase_internal,
     get_partner_permissions_internal, save_partner_permissions_internal, PartnerPermissions,
 };
+use crate::symptom_cycle::analyze_symptom_cycle_native_internal;
 
 fn jstring_to_bounded_string(env: &mut JNIEnv, jstr: &JString) -> Result<String, &'static str> {
     if jstr.is_null() {
@@ -307,6 +308,34 @@ pub extern "system" fn Java_com_bloom_ffi_RustBridge_calculateNextCycleNative(
     with_jni_json_io(env, history_json, |_env, history_str| {
         calculate_next_cycle_native_internal(history_str)
     })
+}
+
+#[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
+pub extern "system" fn Java_com_bloom_ffi_RustBridge_analyze_1symptom_1cycle(
+    mut env: JNIEnv,
+    _class: JClass,
+    history_json: JString,
+    latest_bleeding_date: JString,
+    prior_cycle_length: i32,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(history_str) = jstring_to_bounded_string(&mut env, &history_json) else {
+            return std::ptr::null_mut();
+        };
+        let bleed_str = if latest_bleeding_date.is_null() {
+            String::new()
+        } else {
+            jstring_to_bounded_string(&mut env, &latest_bleeding_date).unwrap_or_default()
+        };
+        let output =
+            analyze_symptom_cycle_native_internal(&history_str, &bleed_str, prior_cycle_length);
+        match env.new_string(output) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
