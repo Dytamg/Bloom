@@ -2,7 +2,7 @@ package com.bloom.ffi
 
 import com.bloom.sync.PartnerPermissions
 
-actual class RustBridge {
+actual class RustBridge actual constructor() {
     companion object {
         private const val NATIVE_NOT_LOADED_MSG = "Native Rust crypto library not loaded"
         var isLoaded = false
@@ -47,6 +47,17 @@ actual class RustBridge {
     ): String?
     private external fun encrypt_for_sync(payloadJson: String, sharedKeyBase64: String): String?
     private external fun decrypt_from_sync(encryptedBase64: String, sharedKeyBase64: String): String?
+    private external fun sha256_hex(input: ByteArray): String?
+    private external fun compute_sync_key_id(keyBytes: ByteArray): String?
+    private external fun constant_time_equals(a: String, b: String): Boolean
+    private external fun wrap_sync_envelope(keyBytes: ByteArray, ciphertextBase64: String): String?
+    private external fun unwrap_sync_envelope(rawBlob: String): String?
+    private external fun sanitize_entry_input(entryJson: String): String?
+    private external fun validate_sync_payload(requestJson: String): String?
+    private external fun build_partner_payload(requestJson: String): String?
+    private external fun classify_birth_control(inputJson: String): String?
+    private external fun compute_cycle_stats(requestJson: String): String?
+    private external fun compute_dashboard_snapshot(requestJson: String): String?
 
     private fun requireNativeLoaded() {
         if (!isLoaded) {
@@ -244,5 +255,100 @@ actual class RustBridge {
             android.util.Log.e("RustBridge", "Sync decryption failed", it)
             throw IllegalStateException("Native sync decryption failed", it)
         }.orEmpty()
+    }
+
+    actual fun sha256Hex(input: ByteArray): String {
+        requireNativeLoaded()
+        return runCatching { sha256_hex(input) }.getOrElse {
+            throw IllegalStateException("Native SHA-256 failed", it)
+        } ?: throw IllegalStateException("Native SHA-256 returned null")
+    }
+
+    actual fun computeSyncKeyId(key: ByteArray): String {
+        requireNativeLoaded()
+        return runCatching { compute_sync_key_id(key) }.getOrElse {
+            throw IllegalStateException("Native sync key ID failed", it)
+        } ?: throw IllegalStateException("Native sync key ID returned null")
+    }
+
+    actual fun constantTimeEquals(a: String, b: String): Boolean {
+        if (!isLoaded) return false
+        return runCatching { constant_time_equals(a, b) }.getOrDefault(false)
+    }
+
+    actual fun wrapSyncEnvelope(key: ByteArray, ciphertextBase64: String): String {
+        requireNativeLoaded()
+        return runCatching { wrap_sync_envelope(key, ciphertextBase64) }.getOrElse {
+            throw IllegalStateException("Native envelope wrap failed", it)
+        } ?: throw IllegalStateException("Native envelope wrap returned null")
+    }
+
+    actual fun unwrapSyncEnvelope(rawBlob: String): Pair<String?, String> {
+        requireNativeLoaded()
+        @kotlinx.serialization.Serializable
+        data class UnwrappedEnvelope(val keyId: String? = null, val ciphertext: String = "")
+        val json = runCatching { unwrap_sync_envelope(rawBlob) }.getOrNull() ?: return null to rawBlob
+        return runCatching {
+            val parsed = com.bloom.utils.AppJson.decodeFromString(UnwrappedEnvelope.serializer(), json)
+            parsed.keyId to parsed.ciphertext
+        }.getOrDefault(null to rawBlob)
+    }
+
+    actual fun sanitizeEntryInput(
+        intensity: Int,
+        notes: String?,
+        sexualRelations: String?,
+        painLevel: Int?,
+        symptoms: String?
+    ): com.bloom.tracker.SanitizedEntryInput {
+        val raw = com.bloom.tracker.SanitizedEntryInput(
+            intensity = intensity,
+            notes = notes,
+            sexualRelations = sexualRelations,
+            painLevel = painLevel,
+            symptoms = symptoms
+        )
+        requireNativeLoaded()
+        val inputJson = com.bloom.utils.AppJson.encodeToString(
+            com.bloom.tracker.SanitizedEntryInput.serializer(),
+            raw
+        )
+        val resultJson = runCatching { sanitize_entry_input(inputJson) }.getOrNull()
+            ?: throw IllegalStateException("Native entry sanitization returned null")
+        return runCatching {
+            com.bloom.utils.AppJson.decodeFromString(
+                com.bloom.tracker.SanitizedEntryInput.serializer(),
+                resultJson
+            )
+        }.getOrElse { throw IllegalStateException("Native entry sanitization returned invalid JSON", it) }
+    }
+
+    actual fun validateSyncPayloadJson(requestJson: String): String {
+        requireNativeLoaded()
+        return runCatching { validate_sync_payload(requestJson) }.getOrElse {
+            throw IllegalStateException("Native sync payload validation failed", it)
+        } ?: throw IllegalStateException("Native sync payload validation returned null")
+    }
+
+    actual fun buildPartnerPayloadJson(requestJson: String): String {
+        requireNativeLoaded()
+        return runCatching { build_partner_payload(requestJson) }.getOrElse {
+            throw IllegalStateException("Native partner payload build failed", it)
+        } ?: throw IllegalStateException("Native partner payload build returned null")
+    }
+
+    actual fun classifyBirthControlJson(inputJson: String): String {
+        if (!isLoaded) return """{"isCopperIud":false,"isAmenorrheic":false}"""
+        return runCatching { classify_birth_control(inputJson) }.getOrNull().orEmpty()
+    }
+
+    actual fun computeCycleStatsJson(requestJson: String): String {
+        if (!isLoaded) return ""
+        return runCatching { compute_cycle_stats(requestJson) }.getOrNull().orEmpty()
+    }
+
+    actual fun computeDashboardSnapshotJson(requestJson: String): String {
+        if (!isLoaded) return ""
+        return runCatching { compute_dashboard_snapshot(requestJson) }.getOrNull().orEmpty()
     }
 }

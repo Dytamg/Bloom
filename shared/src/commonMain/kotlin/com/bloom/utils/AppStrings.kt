@@ -207,7 +207,8 @@ object AppStrings {
         "symptom_confidence_badge" to "%s pattern confidence",
         "confidence_high" to "High",
         "confidence_moderate" to "Moderate",
-        "confidence_low" to "Low"
+        "confidence_low" to "Low",
+        "unified_cycle_breakdown" to "%1d bleeding · %2d symptom-only"
     )
 
     private val es = mapOf(
@@ -416,7 +417,8 @@ object AppStrings {
         "symptom_confidence_badge" to "Confianza del patrón: %s",
         "confidence_high" to "Alta",
         "confidence_moderate" to "Moderada",
-        "confidence_low" to "Baja"
+        "confidence_low" to "Baja",
+        "unified_cycle_breakdown" to "%1d con sangrado · %2d solo síntomas"
     )
 
     private val fr = mapOf(
@@ -625,7 +627,8 @@ object AppStrings {
         "symptom_confidence_badge" to "Confiance du schéma : %s",
         "confidence_high" to "Élevée",
         "confidence_moderate" to "Modérée",
-        "confidence_low" to "Faible"
+        "confidence_low" to "Faible",
+        "unified_cycle_breakdown" to "%1d avec saignements · %2d symptômes seuls"
     )
 
     private val pt = mapOf(
@@ -834,7 +837,8 @@ object AppStrings {
         "symptom_confidence_badge" to "Confiança do padrão: %s",
         "confidence_high" to "Alta",
         "confidence_moderate" to "Moderada",
-        "confidence_low" to "Baixa"
+        "confidence_low" to "Baixa",
+        "unified_cycle_breakdown" to "%1d com sangramento · %2d só sintomas"
     )
 
     private val de = mapOf(
@@ -1032,7 +1036,8 @@ object AppStrings {
         "symptom_confidence_badge" to "Muster-Konfidenz: %s",
         "confidence_high" to "Hoch",
         "confidence_moderate" to "Mittel",
-        "confidence_low" to "Gering"
+        "confidence_low" to "Gering",
+        "unified_cycle_breakdown" to "%1d mit Blutung · %2d nur Symptome"
     )
 
     private val it = mapOf(
@@ -1230,7 +1235,8 @@ object AppStrings {
         "symptom_confidence_badge" to "Affidabilità schema: %s",
         "confidence_high" to "Alta",
         "confidence_moderate" to "Moderata",
-        "confidence_low" to "Bassa"
+        "confidence_low" to "Bassa",
+        "unified_cycle_breakdown" to "%1d con sanguinamento · %2d solo sintomi"
     )
 
     private val ru = mapOf(
@@ -1428,7 +1434,8 @@ object AppStrings {
         "symptom_confidence_badge" to "Точность паттерна: %s",
         "confidence_high" to "Высокая",
         "confidence_moderate" to "Средняя",
-        "confidence_low" to "Низкая"
+        "confidence_low" to "Низкая",
+        "unified_cycle_breakdown" to "%1d с кровотечением · %2d только симптомы"
     )
 
     private val hi = mapOf(
@@ -1626,7 +1633,8 @@ object AppStrings {
         "symptom_confidence_badge" to "पैटर्न विश्वास: %s",
         "confidence_high" to "उच्च",
         "confidence_moderate" to "मध्यम",
-        "confidence_low" to "कम"
+        "confidence_low" to "कम",
+        "unified_cycle_breakdown" to "%1d रक्तस्राव · %2d केवल लक्षण"
     )
 
     private val ar = mapOf(
@@ -1824,7 +1832,8 @@ object AppStrings {
         "symptom_confidence_badge" to "موثوقية النمط: %s",
         "confidence_high" to "عالية",
         "confidence_moderate" to "متوسطة",
-        "confidence_low" to "منخفضة"
+        "confidence_low" to "منخفضة",
+        "unified_cycle_breakdown" to "%1d مع نزيف · %2d أعراض فقط"
     )
 
     private val ja = mapOf(
@@ -2022,7 +2031,8 @@ object AppStrings {
         "symptom_confidence_badge" to "パターン信頼度: %s",
         "confidence_high" to "高",
         "confidence_moderate" to "中",
-        "confidence_low" to "低"
+        "confidence_low" to "低",
+        "unified_cycle_breakdown" to "出血 %1d · 症状のみ %2d"
     )
 
     private val zh = mapOf(
@@ -2220,7 +2230,8 @@ object AppStrings {
         "symptom_confidence_badge" to "规律可信度：%s",
         "confidence_high" to "高",
         "confidence_moderate" to "中等",
-        "confidence_low" to "较低"
+        "confidence_low" to "较低",
+        "unified_cycle_breakdown" to "%1d 次出血 · %2d 次仅症状"
     )
 
     private val translations = mapOf(

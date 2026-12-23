@@ -5,15 +5,23 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use zeroize::Zeroizing;
 
 use crate::crypto::{
-    decrypt_from_sync_internal, derive_key_argon2, encrypt_for_sync_internal,
-    generate_pin_hash_internal, generate_random_key_internal, lock_database_internal,
-    unlock_with_biometric_internal, verify_and_unlock_internal, MAX_JNI_INPUT_BYTES,
+    compute_sync_key_id_internal, constant_time_eq_internal, decrypt_from_sync_internal,
+    derive_key_argon2, encrypt_for_sync_internal, generate_pin_hash_internal,
+    generate_random_key_internal, lock_database_internal, sha256_hex_internal,
+    unlock_with_biometric_internal, unwrap_sync_envelope_internal, verify_and_unlock_internal,
+    wrap_sync_envelope_internal, MAX_JNI_INPUT_BYTES,
+};
+use crate::dashboard_metrics::{
+    classify_birth_control_internal, compute_cycle_stats_json_internal,
+    compute_dashboard_snapshot_internal,
 };
 use crate::domain::{
     analyze_cycle_history_internal, calculate_next_cycle_native_internal, calculate_phase_internal,
     get_partner_permissions_internal, save_partner_permissions_internal, PartnerPermissions,
 };
 use crate::symptom_cycle::analyze_symptom_cycle_native_internal;
+use crate::sync_codec::{build_partner_payload_internal, validate_sync_payload_internal};
+use crate::validation::sanitize_entry_input_internal;
 
 fn jstring_to_bounded_string(env: &mut JNIEnv, jstr: &JString) -> Result<String, &'static str> {
     if jstr.is_null() {
@@ -361,5 +369,175 @@ pub extern "system" fn Java_com_bloom_ffi_RustBridge_decrypt_1from_1sync(
 ) -> jstring {
     run_sync_crypto_jni(env, encrypted_base64, shared_key_base64, |e, k| {
         decrypt_from_sync_internal(e, k).unwrap_or_default()
+    })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnwrappedEnvelopeJson {
+    key_id: Option<String>,
+    ciphertext: String,
+}
+
+fn bytes_to_jstring(env: &JNIEnv, arr: &JByteArray, f: impl FnOnce(&[u8]) -> String) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let raw = jbytearray_to_bounded_vec(env, arr).ok()?;
+        let bytes = Zeroizing::new(raw);
+        env.new_string(f(&bytes)).ok().map(JString::into_raw)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
+pub extern "system" fn Java_com_bloom_ffi_RustBridge_sha256_1hex(
+    env: JNIEnv,
+    _class: JClass,
+    input: JByteArray,
+) -> jstring {
+    bytes_to_jstring(&env, &input, sha256_hex_internal)
+}
+
+#[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
+pub extern "system" fn Java_com_bloom_ffi_RustBridge_compute_1sync_1key_1id(
+    env: JNIEnv,
+    _class: JClass,
+    key_bytes: JByteArray,
+) -> jstring {
+    bytes_to_jstring(&env, &key_bytes, compute_sync_key_id_internal)
+}
+
+#[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
+pub extern "system" fn Java_com_bloom_ffi_RustBridge_constant_1time_1equals(
+    mut env: JNIEnv,
+    _class: JClass,
+    a: JString,
+    b: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(raw_a) = jstring_to_bounded_string(&mut env, &a) else {
+            return 0;
+        };
+        let a_str = Zeroizing::new(raw_a);
+        let Ok(raw_b) = jstring_to_bounded_string(&mut env, &b) else {
+            return 0;
+        };
+        let b_str = Zeroizing::new(raw_b);
+        u8::from(constant_time_eq_internal(a_str.as_bytes(), b_str.as_bytes()))
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
+pub extern "system" fn Java_com_bloom_ffi_RustBridge_wrap_1sync_1envelope(
+    mut env: JNIEnv,
+    _class: JClass,
+    key_bytes: JByteArray,
+    ciphertext_base64: JString,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(raw_key) = jbytearray_to_bounded_vec(&env, &key_bytes) else {
+            return std::ptr::null_mut();
+        };
+        let key = Zeroizing::new(raw_key);
+        let Ok(cipher) = jstring_to_bounded_string(&mut env, &ciphertext_base64) else {
+            return std::ptr::null_mut();
+        };
+        let wrapped = wrap_sync_envelope_internal(&key, &cipher);
+        match env.new_string(wrapped) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
+pub extern "system" fn Java_com_bloom_ffi_RustBridge_unwrap_1sync_1envelope(
+    env: JNIEnv,
+    _class: JClass,
+    raw_blob: JString,
+) -> jstring {
+    with_jni_json_io(env, raw_blob, |_env, blob| {
+        let (key_id, ciphertext) = unwrap_sync_envelope_internal(blob);
+        serde_json::to_string(&UnwrappedEnvelopeJson { key_id, ciphertext }).unwrap_or_default()
+    })
+}
+
+#[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
+pub extern "system" fn Java_com_bloom_ffi_RustBridge_sanitize_1entry_1input(
+    env: JNIEnv,
+    _class: JClass,
+    entry_json: JString,
+) -> jstring {
+    with_jni_json_io(env, entry_json, |_env, json| {
+        sanitize_entry_input_internal(json)
+    })
+}
+
+#[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
+pub extern "system" fn Java_com_bloom_ffi_RustBridge_validate_1sync_1payload(
+    env: JNIEnv,
+    _class: JClass,
+    request_json: JString,
+) -> jstring {
+    with_jni_json_io(env, request_json, |_env, json| {
+        validate_sync_payload_internal(json)
+    })
+}
+
+#[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
+pub extern "system" fn Java_com_bloom_ffi_RustBridge_build_1partner_1payload(
+    env: JNIEnv,
+    _class: JClass,
+    request_json: JString,
+) -> jstring {
+    with_jni_json_io(env, request_json, |_env, json| {
+        build_partner_payload_internal(json)
+    })
+}
+
+#[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
+pub extern "system" fn Java_com_bloom_ffi_RustBridge_classify_1birth_1control(
+    env: JNIEnv,
+    _class: JClass,
+    input_json: JString,
+) -> jstring {
+    with_jni_json_io(env, input_json, |_env, json| {
+        classify_birth_control_internal(json)
+    })
+}
+
+#[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
+pub extern "system" fn Java_com_bloom_ffi_RustBridge_compute_1cycle_1stats(
+    env: JNIEnv,
+    _class: JClass,
+    request_json: JString,
+) -> jstring {
+    with_jni_json_io(env, request_json, |_env, json| {
+        compute_cycle_stats_json_internal(json)
+    })
+}
+
+#[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
+pub extern "system" fn Java_com_bloom_ffi_RustBridge_compute_1dashboard_1snapshot(
+    env: JNIEnv,
+    _class: JClass,
+    request_json: JString,
+) -> jstring {
+    with_jni_json_io(env, request_json, |_env, json| {
+        compute_dashboard_snapshot_internal(json)
     })
 }

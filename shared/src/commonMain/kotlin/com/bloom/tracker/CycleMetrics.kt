@@ -2,37 +2,27 @@ package com.bloom.tracker
 
 import com.bloom.db.BirthControl
 import com.bloom.db.CycleEntry
+import com.bloom.ffi.RustBridge
+import com.bloom.sync.PartnerPermissions
+import com.bloom.utils.AppJson
 import kotlinx.datetime.LocalDate
 import kotlinx.serialization.Serializable
-import kotlin.math.abs
 
 private const val CLUSTER_GAP_DAYS = 7L
 private const val UNLOGGED_GAP_EXTRA_DAYS = 14
+private const val SYMPTOM_EARLY_TRIGGER_LEAD_DAYS = 3
 private const val COPPER_IUD_MISSED_PERIOD_DAYS = 7
-private const val MIN_VALID_CYCLE_DAYS = 15L
-private const val MAX_VALID_CYCLE_DAYS = 90L
 
-private val HORMONAL_AMENORRHEIC_METHOD_TOKENS = listOf(
-    "hormonal iud",
-    "diu hormonal",
-    "lng-ius",
-    "mirena",
-    "liletta",
-    "kyleena",
-    "skyla",
-    "jaydess",
-    "implant",
-    "implante",
-    "nexplanon",
-    "injection",
-    "inyecci",
-    "depo"
-)
+private val metricsBridge by lazy { RustBridge() }
 
 @Serializable
 data class SymptomCycleAnalysisResult(
     val episodesTracked: Int = 0,
     val anchorEpisodes: Int = 0,
+    val bleedingAnchors: Int = 0,
+    val symptomOnlyAnchors: Int = 0,
+    val pmsLeadDays: Int = 0,
+    val hasRecentSymptomTrigger: Boolean = false,
     val totalSymptomDays: Int = 0,
     val avgEpisodeDurationDays: Int = 0,
     val currentDayOfSymptomCycle: Int = 0,
@@ -85,7 +75,11 @@ data class SymptomCycleSummary(
     val isInActiveEpisode: Boolean,
     val daysUntilNextExpected: Int?,
     val confidence: String = "None",
-    val anchorEpisodes: Int = episodesTracked
+    val anchorEpisodes: Int = episodesTracked,
+    val bleedingAnchors: Int = 0,
+    val symptomOnlyAnchors: Int = 0,
+    val pmsLeadDays: Int = 0,
+    val hasRecentSymptomTrigger: Boolean = false
 ) {
     companion object {
         val EMPTY = SymptomCycleSummary(
@@ -99,14 +93,20 @@ data class SymptomCycleSummary(
             isInActiveEpisode = false,
             daysUntilNextExpected = null,
             confidence = "None",
-            anchorEpisodes = 0
+            anchorEpisodes = 0,
+            bleedingAnchors = 0,
+            symptomOnlyAnchors = 0,
+            pmsLeadDays = 0,
+            hasRecentSymptomTrigger = false
         )
 
         fun fromRustAnalysis(
             result: SymptomCycleAnalysisResult,
             includeSymptoms: Boolean
         ): SymptomCycleSummary {
-            if (!includeSymptoms || result.totalSymptomDays == 0) return EMPTY
+            if (!includeSymptoms || (result.totalSymptomDays == 0 && result.symptomOnlyAnchors == 0)) {
+                return EMPTY
+            }
             return SymptomCycleSummary(
                 episodeStarts = emptyList(),
                 episodesTracked = result.episodesTracked,
@@ -118,7 +118,11 @@ data class SymptomCycleSummary(
                 isInActiveEpisode = result.isInActiveEpisode,
                 daysUntilNextExpected = result.daysUntilNextExpected,
                 confidence = result.confidence,
-                anchorEpisodes = result.anchorEpisodes
+                anchorEpisodes = result.anchorEpisodes,
+                bleedingAnchors = result.bleedingAnchors,
+                symptomOnlyAnchors = result.symptomOnlyAnchors,
+                pmsLeadDays = result.pmsLeadDays,
+                hasRecentSymptomTrigger = result.hasRecentSymptomTrigger
             )
         }
     }
@@ -171,6 +175,74 @@ data class DashboardComputation(
     }
 }
 
+@Serializable
+private data class BirthControlInputWire(val type: String? = null, val isActive: Boolean? = null)
+
+@Serializable
+private data class BirthControlClassificationWire(
+    val isCopperIud: Boolean = false,
+    val isAmenorrheic: Boolean = false
+)
+
+@Serializable
+private data class DashboardEntryWire(
+    val date: String,
+    val intensity: Int = 0,
+    val notes: String? = null,
+    val painLevel: Int? = null,
+    val symptoms: String? = null
+)
+
+@Serializable
+private data class ComputeStatsRequestWire(val entries: List<DashboardEntryWire>, val today: String)
+
+@Serializable
+private data class CycleStatsWire(
+    val sortedBleedingDates: List<String> = emptyList(),
+    val cycleStarts: List<String> = emptyList(),
+    val latestCycleStartDate: String? = null,
+    val latestBleedingDate: String? = null,
+    val cyclesTracked: Int = 0,
+    val avgPeriodDuration: String = "--",
+    val accuracyStatus: String = "Pending",
+    val accuracyPercent: String = "--%",
+    val currentBleedingDay: Int = 0,
+    val daysSinceLastBleeding: Int? = null
+)
+
+@Serializable
+private data class VisualStateWire(
+    val kind: String = "empty",
+    val phase: String? = null,
+    val currentDay: Int? = null,
+    val totalDays: Int? = null,
+    val daysLate: Int? = null,
+    val daysSinceLastBleeding: Int? = null,
+    val isPartnerView: Boolean = false
+)
+
+@Serializable
+private data class DashboardSnapshotRequestWire(
+    val entries: List<DashboardEntryWire>,
+    val birthControl: BirthControlInputWire? = null,
+    val isPartnerView: Boolean = false,
+    val permissions: PartnerPermissions = PartnerPermissions(),
+    val today: String
+)
+
+@Serializable
+private data class DashboardSnapshotResponseWire(
+    val averageLength: Int = 28,
+    val isIrregular: Boolean = false,
+    val cycleStats: CycleStatsWire = CycleStatsWire(),
+    val currentPhase: String = "Hidden",
+    val useSymptomCycleMode: Boolean = false,
+    val symptomAnalysis: SymptomCycleAnalysisResult = SymptomCycleAnalysisResult(),
+    val isCopperIud: Boolean = false,
+    val isAmenorrheic: Boolean = false,
+    val visualState: VisualStateWire = VisualStateWire()
+)
+
 private fun parseIsoDateOrNull(raw: String): LocalDate? =
     runCatching { LocalDate.parse(raw) }.getOrNull()
 
@@ -179,6 +251,166 @@ private fun daysBetween(start: LocalDate, end: LocalDate): Long =
 
 private fun hasTrackedSymptomsOrPain(entry: CycleEntry): Boolean =
     (entry.painLevel ?: 0) > 0 || !entry.symptoms.isNullOrBlank()
+
+private fun CycleStatsWire.toCycleStats(): CycleStats = CycleStats(
+    sortedBleedingDates = sortedBleedingDates.mapNotNull(::parseIsoDateOrNull),
+    cycleStarts = cycleStarts.mapNotNull(::parseIsoDateOrNull),
+    latestCycleStartDate = latestCycleStartDate,
+    latestBleedingDate = latestBleedingDate?.let(::parseIsoDateOrNull),
+    cyclesTracked = cyclesTracked,
+    avgPeriodDuration = avgPeriodDuration,
+    accuracyStatus = accuracyStatus,
+    accuracyPercent = accuracyPercent,
+    currentBleedingDay = currentBleedingDay,
+    daysSinceLastBleeding = daysSinceLastBleeding
+)
+
+private fun CycleEntry.toDashboardWire(): DashboardEntryWire = DashboardEntryWire(
+    date = date,
+    intensity = intensity ?: 0,
+    notes = notes,
+    painLevel = painLevel,
+    symptoms = symptoms
+)
+
+private fun VisualStateWire.toVisualState(symptomSummary: SymptomCycleSummary): DashboardVisualState =
+    when (kind) {
+        "hidden_by_partner" -> DashboardVisualState.HiddenByPartner
+        "loading" -> DashboardVisualState.Loading
+        "active_bleeding" -> DashboardVisualState.ActiveBleeding(
+            phase = phase.orEmpty(),
+            currentDay = currentDay ?: 1,
+            totalDays = totalDays ?: 28
+        )
+        "non_bleeding" -> DashboardVisualState.NonBleedingSymptomCycle(
+            summary = symptomSummary,
+            daysSinceLastBleeding = daysSinceLastBleeding
+        )
+        "copper_iud_missed" -> DashboardVisualState.CopperIudMissedPeriod(
+            daysLate = daysLate ?: 0,
+            daysSinceLastBleeding = daysSinceLastBleeding
+        )
+        "awaiting_period" -> DashboardVisualState.AwaitingPeriod
+        "unlogged_gap" -> DashboardVisualState.UnloggedGap
+        "not_shared" -> DashboardVisualState.NotShared(isPartnerView)
+        else -> DashboardVisualState.Empty(isPartnerView)
+    }
+
+private fun classifyBirthControl(birthControl: BirthControl?): BirthControlClassificationWire {
+    if (birthControl == null) return BirthControlClassificationWire()
+    val input = AppJson.encodeToString(
+        BirthControlInputWire.serializer(),
+        BirthControlInputWire(birthControl.type, birthControl.isActive)
+    )
+    val raw = metricsBridge.classifyBirthControlJson(input)
+    if (raw.isEmpty()) return BirthControlClassificationWire()
+    return runCatching {
+        AppJson.decodeFromString(BirthControlClassificationWire.serializer(), raw)
+    }.getOrDefault(BirthControlClassificationWire())
+}
+
+/**
+ * Returns true for active copper / non-hormonal IUDs (delegated to Rust single source of truth).
+ */
+fun isCopperIudMethod(birthControl: BirthControl?): Boolean =
+    classifyBirthControl(birthControl).isCopperIud
+
+/**
+ * Returns true only for confirmed active hormonal IUD/LNG-IUS or long-acting progestin
+ * methods where amenorrhea is clinically expected (delegated to Rust single source of truth).
+ */
+fun isAmenorrheicBirthControl(birthControl: BirthControl?): Boolean =
+    classifyBirthControl(birthControl).isAmenorrheic
+
+/** Computes bleeding-cycle summary statistics via the Rust core. */
+fun computeCycleStats(entries: List<CycleEntry>, today: LocalDate): CycleStats {
+    val req = AppJson.encodeToString(
+        ComputeStatsRequestWire.serializer(),
+        ComputeStatsRequestWire(entries = entries.map { it.toDashboardWire() }, today = today.toString())
+    )
+    val raw = metricsBridge.computeCycleStatsJson(req)
+    if (raw.isEmpty()) return CycleStats.EMPTY
+    return runCatching {
+        AppJson.decodeFromString(CycleStatsWire.serializer(), raw).toCycleStats()
+    }.getOrDefault(CycleStats.EMPTY)
+}
+
+/** Computes the complete dashboard state in a single coarse-grained Rust JNI call. */
+fun computeDashboardSnapshot(
+    entries: List<CycleEntry>,
+    birthControl: BirthControl?,
+    isPartnerView: Boolean,
+    partnerPerms: PartnerPermissions,
+    today: LocalDate,
+    rustBridge: RustBridge = metricsBridge
+): DashboardComputation {
+    val req = AppJson.encodeToString(
+        DashboardSnapshotRequestWire.serializer(),
+        DashboardSnapshotRequestWire(
+            entries = entries.map { it.toDashboardWire() },
+            birthControl = birthControl?.let { BirthControlInputWire(it.type, it.isActive) },
+            isPartnerView = isPartnerView,
+            permissions = partnerPerms,
+            today = today.toString()
+        )
+    )
+    val raw = rustBridge.computeDashboardSnapshotJson(req)
+    if (raw.isEmpty()) {
+        return DashboardComputation.INITIAL.copy(isLoading = false, visualState = DashboardVisualState.Empty(isPartnerView))
+    }
+    val snap = runCatching {
+        AppJson.decodeFromString(DashboardSnapshotResponseWire.serializer(), raw)
+    }.getOrNull() ?: return DashboardComputation.INITIAL.copy(isLoading = false, visualState = DashboardVisualState.Empty(isPartnerView))
+    val includeSymptoms = !isPartnerView || partnerPerms.shareSymptomsMoods
+    val symptomSummary = if (snap.useSymptomCycleMode && includeSymptoms) {
+        SymptomCycleSummary.fromRustAnalysis(snap.symptomAnalysis, includeSymptoms = true)
+    } else {
+        SymptomCycleSummary.EMPTY
+    }
+    return DashboardComputation(
+        isLoading = false,
+        bleedingAnalysis = CycleAnalysis(snap.averageLength, snap.isIrregular),
+        cycleStats = snap.cycleStats.toCycleStats(),
+        currentPhase = snap.currentPhase,
+        useSymptomCycleMode = snap.useSymptomCycleMode,
+        symptomSummary = symptomSummary,
+        visualState = snap.visualState.toVisualState(symptomSummary)
+    )
+}
+
+/**
+ * Returns sorted unique dates for zero-flow pain/symptom entries occurring after the
+ * most recent bleeding date (or all such dates when no bleeding has been recorded).
+ */
+fun extractPostBleedSymptomDates(
+    entries: List<CycleEntry>,
+    latestBleedingDate: LocalDate?
+): List<LocalDate> = entries
+    .filter { (it.intensity ?: 0) == 0 && hasTrackedSymptomsOrPain(it) }
+    .mapNotNull { parseIsoDateOrNull(it.date) }
+    .filter { latestBleedingDate == null || it > latestBleedingDate }
+    .distinct()
+    .sorted()
+
+/**
+ * Determines whether the dashboard should use the non-bleeding IUD/DIU symptom cycle
+ * counter instead of bleeding-based cycle predictions or an "Unlogged Gap" warning.
+ */
+fun shouldUseSymptomCycleMode(
+    birthControl: BirthControl?,
+    cycleStats: CycleStats,
+    bleedingAvgLength: Int,
+    isPartnerView: Boolean,
+    shareCyclePhase: Boolean,
+    hasRecentSymptomTrigger: Boolean = false
+): Boolean {
+    if (isPartnerView && !shareCyclePhase) return false
+    if (!isAmenorrheicBirthControl(birthControl)) return false
+    if (cycleStats.latestCycleStartDate == null) return true
+    val safeLen = bleedingAvgLength.coerceIn(15, 90)
+    if (cycleStats.currentBleedingDay > safeLen + UNLOGGED_GAP_EXTRA_DAYS) return true
+    return hasRecentSymptomTrigger && cycleStats.currentBleedingDay >= safeLen - SYMPTOM_EARLY_TRIGGER_LEAD_DAYS
+}
 
 private fun computeClusterStarts(sortedUniqueDates: List<LocalDate>): List<LocalDate> {
     if (sortedUniqueDates.isEmpty()) return emptyList()
@@ -206,119 +438,6 @@ private fun computeAverageDurationDays(sortedUniqueDates: List<LocalDate>): Stri
     }
     durations.add(currentDuration)
     return (durations.sum() / durations.size).toString()
-}
-
-private fun computeValidCycleLengths(cycleStarts: List<LocalDate>): List<Long> {
-    if (cycleStarts.size < 2) return emptyList()
-    return cycleStarts.zipWithNext { prev, next -> daysBetween(prev, next) }
-        .filter { it in MIN_VALID_CYCLE_DAYS..MAX_VALID_CYCLE_DAYS }
-}
-
-private fun computeAccuracyFromLengths(cycleLengths: List<Long>, hasEntries: Boolean): Pair<String, String> {
-    if (cycleLengths.isEmpty()) {
-        return if (hasEntries) "Learning" to "70%" else "Pending" to "--%"
-    }
-    if (cycleLengths.size == 1) {
-        return if (cycleLengths.first() in 24L..35L) "Good" to "85%" else "Moderate" to "75%"
-    }
-    val avg = cycleLengths.average()
-    val meanDev = cycleLengths.map { abs(it - avg) }.average()
-    return when {
-        meanDev <= 1.5 -> "High" to "98%"
-        meanDev <= 3.0 -> "Good" to "90%"
-        meanDev <= 5.0 -> "Moderate" to "80%"
-        else -> "Low" to "65%"
-    }
-}
-
-private fun activeNormalizedMethod(birthControl: BirthControl?): String? {
-    if (birthControl == null || birthControl.isActive == false) return null
-    val normalized = birthControl.type.trim().lowercase()
-    return normalized.takeIf { it.isNotEmpty() && it != "none" }
-}
-
-/**
- * Returns true for active copper / non-hormonal IUDs (DIU de cobre, ParaGard).
- * Missed periods on copper IUDs require pregnancy/ectopic evaluation, never no-bleed mode.
- */
-fun isCopperIudMethod(birthControl: BirthControl?): Boolean {
-    val normalized = activeNormalizedMethod(birthControl) ?: return false
-    val hasIud = normalized.contains("iud") || normalized.contains("diu") || normalized.contains("paragard")
-    val isCopper = normalized.contains("copper") || normalized.contains("cobre") ||
-        normalized.contains("paragard") || normalized.contains("non-hormonal") ||
-        normalized.contains("no hormonal")
-    return hasIud && isCopper
-}
-
-/**
- * Returns true only for confirmed active hormonal IUD/LNG-IUS or long-acting progestin
- * methods where amenorrhea is clinically expected. Explicitly excludes copper, non-hormonal,
- * and unspecified IUD/DIU strings (fails closed).
- */
-fun isAmenorrheicBirthControl(birthControl: BirthControl?): Boolean {
-    if (isCopperIudMethod(birthControl)) return false
-    val normalized = activeNormalizedMethod(birthControl) ?: return false
-    return HORMONAL_AMENORRHEIC_METHOD_TOKENS.any { token -> normalized.contains(token) }
-}
-
-/** Computes bleeding-cycle summary statistics once for dashboard and stats grids. */
-fun computeCycleStats(entries: List<CycleEntry>, today: LocalDate): CycleStats {
-    val sortedDates = entries
-        .filter { (it.intensity ?: 0) > 0 }
-        .mapNotNull { parseIsoDateOrNull(it.date) }
-        .distinct()
-        .sorted()
-    val cycleStarts = computeClusterStarts(sortedDates)
-    val latestStart = cycleStarts.lastOrNull()
-    val latestBleed = sortedDates.lastOrNull()
-    val (accuracyStatus, accuracyPercent) = computeAccuracyFromLengths(
-        cycleLengths = computeValidCycleLengths(cycleStarts),
-        hasEntries = entries.isNotEmpty()
-    )
-    return CycleStats(
-        sortedBleedingDates = sortedDates,
-        cycleStarts = cycleStarts,
-        latestCycleStartDate = latestStart?.toString(),
-        latestBleedingDate = latestBleed,
-        cyclesTracked = cycleStarts.size,
-        avgPeriodDuration = computeAverageDurationDays(sortedDates),
-        accuracyStatus = accuracyStatus,
-        accuracyPercent = accuracyPercent,
-        currentBleedingDay = latestStart?.let { (daysBetween(it, today) + 1L).coerceAtLeast(1L).toInt() } ?: 0,
-        daysSinceLastBleeding = latestBleed?.let { daysBetween(it, today).coerceAtLeast(0L).toInt() }
-    )
-}
-
-/**
- * Returns sorted unique dates for zero-flow pain/symptom entries occurring after the
- * most recent bleeding date (or all such dates when no bleeding has been recorded).
- */
-fun extractPostBleedSymptomDates(
-    entries: List<CycleEntry>,
-    latestBleedingDate: LocalDate?
-): List<LocalDate> = entries
-    .filter { (it.intensity ?: 0) == 0 && hasTrackedSymptomsOrPain(it) }
-    .mapNotNull { parseIsoDateOrNull(it.date) }
-    .filter { latestBleedingDate == null || it > latestBleedingDate }
-    .distinct()
-    .sorted()
-
-/**
- * Determines whether the dashboard should use the non-bleeding IUD/DIU symptom cycle
- * counter instead of bleeding-based cycle predictions or an "Unlogged Gap" warning.
- */
-fun shouldUseSymptomCycleMode(
-    birthControl: BirthControl?,
-    cycleStats: CycleStats,
-    bleedingAvgLength: Int,
-    isPartnerView: Boolean,
-    shareCyclePhase: Boolean
-): Boolean {
-    if (isPartnerView && !shareCyclePhase) return false
-    if (!isAmenorrheicBirthControl(birthControl)) return false
-    if (cycleStats.latestCycleStartDate == null) return true
-    val safeLen = bleedingAvgLength.coerceIn(15, 90)
-    return cycleStats.currentBleedingDay > safeLen + UNLOGGED_GAP_EXTRA_DAYS
 }
 
 /** Builds non-bleeding symptom-cycle episode counts and cycle-day metrics. */

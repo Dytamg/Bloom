@@ -778,56 +778,13 @@ fun AppContent(
             ) {
                 value = withContext(Dispatchers.Default) {
                     val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
-                    val cycleStats = com.bloom.tracker.computeCycleStats(latestEntries, today)
-                    val bleedingAnalysis = cycleTracker.analyzeHistory(latestEntries)
-                    val phase = com.bloom.tracker.resolveDashboardCyclePhase(
-                        isPartner = state.isPartner,
-                        shareCyclePhase = partnerPerms.shareCyclePhase,
-                        latestCycleStartDate = cycleStats.latestCycleStartDate,
-                        avgLength = bleedingAnalysis.averageLength,
-                        calculatePhase = { startDate, length -> rustBridge.calculatePhase(startDate, length) }
-                    )
-                    val useSymptomMode = com.bloom.tracker.shouldUseSymptomCycleMode(
+                    com.bloom.tracker.computeDashboardSnapshot(
+                        entries = latestEntries,
                         birthControl = birthControl,
-                        cycleStats = cycleStats,
-                        bleedingAvgLength = bleedingAnalysis.averageLength,
                         isPartnerView = state.isPartner,
-                        shareCyclePhase = partnerPerms.shareCyclePhase
-                    )
-                    val includeSymptoms = !state.isPartner || partnerPerms.shareSymptomsMoods
-                    val symptomSummary = if (useSymptomMode && includeSymptoms) {
-                        val rustSymptomAnalysis = cycleTracker.analyzeSymptomCycle(
-                            entries = latestEntries,
-                            latestBleedingDate = cycleStats.latestBleedingDate,
-                            priorCycleLength = bleedingAnalysis.averageLength
-                        )
-                        com.bloom.tracker.SymptomCycleSummary.fromRustAnalysis(
-                            result = rustSymptomAnalysis,
-                            includeSymptoms = true
-                        )
-                    } else {
-                        com.bloom.tracker.SymptomCycleSummary.EMPTY
-                    }
-                    val visualState = com.bloom.tracker.resolveDashboardVisualState(
-                        isPartnerView = state.isPartner,
-                        shareCyclePhase = partnerPerms.shareCyclePhase,
-                        isLoading = false,
-                        hasEntries = latestEntries.isNotEmpty(),
-                        currentPhase = phase,
-                        bleedingCycleStats = cycleStats,
-                        bleedingAvgLength = bleedingAnalysis.averageLength,
-                        useSymptomCycleMode = useSymptomMode,
-                        symptomSummary = symptomSummary,
-                        isCopperIud = com.bloom.tracker.isCopperIudMethod(birthControl)
-                    )
-                    com.bloom.tracker.DashboardComputation(
-                        isLoading = false,
-                        bleedingAnalysis = bleedingAnalysis,
-                        cycleStats = cycleStats,
-                        currentPhase = phase,
-                        useSymptomCycleMode = useSymptomMode,
-                        symptomSummary = symptomSummary,
-                        visualState = visualState
+                        partnerPerms = partnerPerms,
+                        today = today,
+                        rustBridge = rustBridge
                     )
                 }
             }

@@ -7,9 +7,9 @@ import com.bloom.db.BloomDatabase
 import com.bloom.db.CycleEntry
 import com.bloom.db.PregnancyTest
 import com.bloom.db.Reminder
+import com.bloom.ffi.RustBridge
 import com.bloom.utils.AppJson
-import kotlinx.coroutines.CancellationException
-import kotlinx.datetime.LocalDate
+import kotlinx.serialization.Serializable
 import kotlin.time.Clock
 
 internal data class LocalSyncSnapshot(
@@ -48,9 +48,36 @@ internal data class ValidatedReminder(
     val isActive: Boolean
 )
 
+@Serializable
+private data class ValidateSyncRequestWire(
+    val rawJson: String,
+    val forceResync: Boolean = false,
+    val lastImportedVersion: Long = 0L,
+    val lastSyncTimestamp: Long = 0L,
+    val nowMs: Long = 0L,
+    val validateHeader: Boolean = true
+)
+
+@Serializable
+private data class ValidateSyncResponseWire(
+    val status: String = "warning",
+    val message: String? = null,
+    val payload: SyncPayload? = null
+)
+
+@Serializable
+private data class BuildPartnerPayloadRequestWire(
+    val lastUpdated: Long,
+    val payloadVersion: Long,
+    val permissions: PartnerPermissions,
+    val birthControl: SyncBirthControl? = null,
+    val entries: List<SyncEntry> = emptyList(),
+    val pregnancyTests: List<SyncPregnancyTest> = emptyList(),
+    val reminders: List<SyncReminder> = emptyList()
+)
+
 internal object SyncPayloadMapper {
-    private val DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
-    private val HTML_TAG_REGEX = Regex("<[^>]*>")
+    private val rustBridge by lazy { RustBridge() }
 
     fun readSnapshot(database: BloomDatabase, permissions: PartnerPermissions): LocalSyncSnapshot {
         val queries = database.cycleQueries
@@ -68,16 +95,19 @@ internal object SyncPayloadMapper {
         nowMs: Long,
         payloadVersion: Long
     ): SyncPayload {
-        val perms = snapshot.permissions
-        return SyncPayload(
+        val req = BuildPartnerPayloadRequestWire(
             lastUpdated = nowMs,
-            birthControl = mapFilteredBirthControl(snapshot.birthControl, perms),
-            entries = snapshot.entries.mapNotNull { mapAndFilterEntry(it, perms) },
-            pregnancyTests = mapFilteredPregnancyTests(snapshot.pregnancyTests, perms),
-            reminders = mapFilteredReminders(snapshot.reminders, perms),
-            permissions = perms,
-            payloadVersion = payloadVersion
+            payloadVersion = payloadVersion,
+            permissions = snapshot.permissions,
+            birthControl = snapshot.birthControl?.toSyncBirthControl(),
+            entries = snapshot.entries.map { it.toSyncEntry() },
+            pregnancyTests = snapshot.pregnancyTests.map { SyncPregnancyTest(it.date, it.result) },
+            reminders = snapshot.reminders.map { it.toSyncReminder() }
         )
+        val json = rustBridge.buildPartnerPayloadJson(
+            AppJson.encodeToString(BuildPartnerPayloadRequestWire.serializer(), req)
+        )
+        return AppJson.decodeFromString(SyncPayload.serializer(), json)
     }
 
     fun buildFullOwnerBackupPayload(
@@ -88,23 +118,10 @@ internal object SyncPayloadMapper {
     ): SyncPayload {
         return SyncPayload(
             lastUpdated = nowMs,
-            birthControl = snapshot.birthControl?.let {
-                SyncBirthControl(it.type, it.isActive ?: true, it.reminderTime)
-            },
-            entries = snapshot.entries.map {
-                SyncEntry(
-                    date = it.date,
-                    intensity = it.intensity ?: 0,
-                    notes = it.notes,
-                    sexualRelations = it.sexualRelations,
-                    painLevel = it.painLevel,
-                    symptoms = it.symptoms
-                )
-            },
+            birthControl = snapshot.birthControl?.toSyncBirthControl(),
+            entries = snapshot.entries.map { it.toSyncEntry() },
             pregnancyTests = snapshot.pregnancyTests.map { SyncPregnancyTest(it.date, it.result) },
-            reminders = snapshot.reminders.map {
-                SyncReminder(it.type, it.frequency, it.timeOfDay, it.nextDate, it.isActive ?: true)
-            },
+            reminders = snapshot.reminders.map { it.toSyncReminder() },
             permissions = snapshot.permissions,
             payloadVersion = payloadVersion,
             ownerUserId = ownerUserId,
@@ -113,23 +130,16 @@ internal object SyncPayloadMapper {
     }
 
     fun mapAndFilterEntry(entry: CycleEntry, permissions: PartnerPermissions): SyncEntry? {
-        val redactedIntensity = calculateRedactedIntensity(entry, permissions)
-        val sharedNotes = if (permissions.shareNotes) entry.notes else null
-        val sharedSymptoms = if (permissions.shareSymptomsMoods) entry.symptoms else null
-        val sharedPainLevel = if (permissions.shareSymptomsMoods) entry.painLevel else null
-        val sharedSexualRelations = if (permissions.shareSexualActivity) entry.sexualRelations else null
-
-        if (!hasSharedContent(redactedIntensity, sharedNotes, sharedSymptoms, sharedPainLevel, sharedSexualRelations)) {
-            return null
-        }
-        return SyncEntry(
-            date = entry.date,
-            intensity = redactedIntensity,
-            notes = sharedNotes,
-            sexualRelations = sharedSexualRelations,
-            painLevel = sharedPainLevel,
-            symptoms = sharedSymptoms
+        val req = BuildPartnerPayloadRequestWire(
+            lastUpdated = 1L,
+            payloadVersion = 0L,
+            permissions = permissions,
+            entries = listOf(entry.toSyncEntry())
         )
+        val json = rustBridge.buildPartnerPayloadJson(
+            AppJson.encodeToString(BuildPartnerPayloadRequestWire.serializer(), req)
+        )
+        return AppJson.decodeFromString(SyncPayload.serializer(), json).entries.firstOrNull()
     }
 
     fun mapFilteredReminders(
@@ -137,56 +147,31 @@ internal object SyncPayloadMapper {
         permissions: PartnerPermissions
     ): List<SyncReminder> {
         if (!permissions.shareReminders) return emptyList()
-        return reminders.map {
-            SyncReminder(it.type, it.frequency, it.timeOfDay, it.nextDate, it.isActive ?: true)
+        return reminders.map { it.toSyncReminder() }
+    }
+
+    private fun runRustValidation(request: ValidateSyncRequestWire, onWarning: (String) -> Unit): SyncPayload? {
+        val responseJson = rustBridge.validateSyncPayloadJson(
+            AppJson.encodeToString(ValidateSyncRequestWire.serializer(), request)
+        )
+        val response = AppJson.decodeFromString(ValidateSyncResponseWire.serializer(), responseJson)
+        return when (response.status) {
+            "ok" -> response.payload
+            "stale" -> throw StaleSyncPayloadException(
+                response.message ?: "Sync skipped: remote payload version is older than last imported version."
+            )
+            else -> {
+                onWarning(response.message ?: "Received malformed sync payload.")
+                null
+            }
         }
     }
 
-    private fun mapFilteredBirthControl(
-        birthControl: BirthControl?,
-        permissions: PartnerPermissions
-    ): SyncBirthControl? {
-        if (!permissions.shareBirthControl || birthControl == null) return null
-        return SyncBirthControl(birthControl.type, birthControl.isActive ?: true, birthControl.reminderTime)
-    }
-
-    private fun mapFilteredPregnancyTests(
-        tests: List<PregnancyTest>,
-        permissions: PartnerPermissions
-    ): List<SyncPregnancyTest> {
-        if (!permissions.sharePregnancyTests) return emptyList()
-        return tests.map { SyncPregnancyTest(it.date, it.result) }
-    }
-
-    private fun calculateRedactedIntensity(entry: CycleEntry, permissions: PartnerPermissions): Int {
-        val originalIntensity = entry.intensity ?: 0
-        if (!permissions.shareCyclePhase) return 0
-        if (permissions.shareFlowIntensity) return originalIntensity
-        return if (originalIntensity > 0) 1 else 0
-    }
-
-    private fun hasSharedContent(
-        intensity: Int,
-        notes: String?,
-        symptoms: String?,
-        painLevel: Int?,
-        sexual: String?
-    ): Boolean {
-        val hasEntryFields = intensity > 0 || !notes.isNullOrBlank() || !symptoms.isNullOrEmpty()
-        val hasSecondaryFields = (painLevel ?: 0) > 0 || !sexual.isNullOrEmpty()
-        return hasEntryFields || hasSecondaryFields
-    }
-
-    fun decodePayloadOrNull(rawJson: String, onWarning: (String) -> Unit): SyncPayload? {
-        return try {
-            AppJson.decodeFromString<SyncPayload>(rawJson)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            onWarning("Received malformed sync payload.")
-            null
-        }
-    }
+    fun decodePayloadOrNull(rawJson: String, onWarning: (String) -> Unit): SyncPayload? =
+        runRustValidation(
+            ValidateSyncRequestWire(rawJson = rawJson, validateHeader = false),
+            onWarning
+        )
 
     fun decodeAndValidatePayloadHeader(
         rawJson: String,
@@ -194,55 +179,42 @@ internal object SyncPayloadMapper {
         lastImportedVersion: Long,
         lastSyncTimestamp: Long,
         onWarning: (String) -> Unit
-    ): SyncPayload? {
-        val payload = decodePayloadOrNull(rawJson, onWarning) ?: return null
-        if (!forceResync && payload.payloadVersion > 0L && payload.payloadVersion < lastImportedVersion) {
-            throw StaleSyncPayloadException("Sync skipped: remote payload version is older than last imported version.")
-        }
-        if (!validatePayloadTimestamp(payload, forceResync, lastSyncTimestamp, onWarning)) return null
-        if (!validatePayloadItemCounts(payload, onWarning)) return null
-        return payload
-    }
+    ): SyncPayload? = runRustValidation(
+        ValidateSyncRequestWire(
+            rawJson = rawJson,
+            forceResync = forceResync,
+            lastImportedVersion = lastImportedVersion,
+            lastSyncTimestamp = lastSyncTimestamp,
+            nowMs = Clock.System.now().toEpochMilliseconds(),
+            validateHeader = true
+        ),
+        onWarning
+    )
 
-    private fun validatePayloadTimestamp(
-        payload: SyncPayload,
-        forceResync: Boolean,
-        lastTs: Long,
-        onWarning: (String) -> Unit
-    ): Boolean {
-        if (payload.lastUpdated <= 0L) {
-            onWarning("Sync payload has an invalid timestamp.")
-            return false
-        }
-        if (forceResync) return true
-        if (lastTs > 0L && payload.lastUpdated < lastTs - 300_000L) {
-            onWarning("Sync skipped: remote timestamp is older than last sync (possible clock skew). Use force resync if clocks changed.")
-            return false
-        }
-        val now = Clock.System.now().toEpochMilliseconds()
-        if (payload.lastUpdated > now + 86_400_000L) {
-            onWarning("Sync skipped: remote timestamp is more than 24 hours in the future (check device clock).")
-            return false
-        }
-        return true
-    }
-
-    fun validatePayloadItemCounts(payload: SyncPayload, onWarning: (String) -> Unit): Boolean {
-        val exceedsLimit = payload.entries.size > 5000 ||
-            payload.pregnancyTests.size > 1000 ||
-            payload.reminders.size > 100
-        if (exceedsLimit) {
-            onWarning("Sync payload exceeds item count limits.")
-            return false
-        }
-        return true
-    }
+    fun validatePayloadItemCounts(payload: SyncPayload, onWarning: (String) -> Unit): Boolean =
+        runRustValidation(
+            ValidateSyncRequestWire(
+                rawJson = AppJson.encodeToString(SyncPayload.serializer(), payload),
+                validateHeader = false
+            ),
+            onWarning
+        ) != null
 
     fun validatePayloadItems(payload: SyncPayload): ValidatedSyncData {
+        val cleaned = runRustValidation(
+            ValidateSyncRequestWire(
+                rawJson = AppJson.encodeToString(SyncPayload.serializer(), payload),
+                validateHeader = false
+            )
+        ) {} ?: return ValidatedSyncData(emptyList(), emptyList(), emptyList())
         return ValidatedSyncData(
-            entries = payload.entries.mapNotNull { validateSingleEntry(it) },
-            tests = payload.pregnancyTests.mapNotNull { validateSingleTest(it) },
-            reminders = payload.reminders.mapNotNull { validateSingleReminder(it) }
+            entries = cleaned.entries.map {
+                ValidatedEntry(it.date, it.intensity, it.notes, it.sexualRelations, it.painLevel, it.symptoms)
+            },
+            tests = cleaned.pregnancyTests.map { ValidatedPregnancyTest(it.date, it.result) },
+            reminders = cleaned.reminders.map {
+                ValidatedReminder(it.type, it.frequency, it.timeOfDay, it.nextDate, it.isActive)
+            }
         )
     }
 
@@ -252,15 +224,22 @@ internal object SyncPayloadMapper {
         validatedData: ValidatedSyncData
     ) {
         val queries = database.cycleQueries
+        val cleanedBc = runRustValidation(
+            ValidateSyncRequestWire(
+                rawJson = AppJson.encodeToString(
+                    SyncPayload.serializer(),
+                    SyncPayload(lastUpdated = payload.lastUpdated, birthControl = payload.birthControl)
+                ),
+                validateHeader = false
+            )
+        ) {}?.birthControl
         database.transaction {
             queries.deleteAllEntries()
             queries.deleteAllPregnancyTests()
             queries.deleteAllReminders()
 
-            val bcType = sanitizeText(payload.birthControl?.type, 50)
-            if (payload.birthControl != null && !bcType.isNullOrEmpty()) {
-                val bcReminder = sanitizeText(payload.birthControl.reminderTime, 50)
-                queries.setBirthControlWithReminder(bcType, bcReminder, payload.birthControl.isActive)
+            if (cleanedBc != null) {
+                queries.setBirthControlWithReminder(cleanedBc.type, cleanedBc.reminderTime, cleanedBc.isActive)
             } else {
                 queries.deleteBirthControl()
             }
@@ -277,44 +256,12 @@ internal object SyncPayloadMapper {
         }
     }
 
-    private fun validateSingleEntry(entry: SyncEntry): ValidatedEntry? {
-        if (!isValidCalendarDate(entry.date)) return null
-        return ValidatedEntry(
-            date = entry.date,
-            intensity = entry.intensity.coerceIn(0, 5),
-            notes = sanitizeText(entry.notes, 500),
-            sexualRelations = sanitizeText(entry.sexualRelations, 50),
-            painLevel = entry.painLevel?.coerceIn(0, 10),
-            symptoms = sanitizeText(entry.symptoms, 200)
-        )
-    }
+    private fun BirthControl.toSyncBirthControl() =
+        SyncBirthControl(type, isActive ?: true, reminderTime)
 
-    private fun validateSingleTest(pt: SyncPregnancyTest): ValidatedPregnancyTest? {
-        val cleanResult = sanitizeText(pt.result, 100)
-        if (!isValidCalendarDate(pt.date) || cleanResult.isNullOrEmpty()) return null
-        return ValidatedPregnancyTest(pt.date, cleanResult)
-    }
+    private fun CycleEntry.toSyncEntry() =
+        SyncEntry(date, intensity ?: 0, notes, sexualRelations, painLevel, symptoms)
 
-    private fun validateSingleReminder(rm: SyncReminder): ValidatedReminder? {
-        val cleanType = sanitizeText(rm.type, 50)
-        if (cleanType.isNullOrEmpty()) return null
-        val cleanFreq = sanitizeText(rm.frequency, 50) ?: ""
-        val cleanTime = sanitizeText(rm.timeOfDay, 50)
-        val validNext = if (rm.nextDate != null && isValidCalendarDate(rm.nextDate)) rm.nextDate else null
-        return ValidatedReminder(cleanType, cleanFreq, cleanTime, validNext, rm.isActive)
-    }
-
-    private fun isValidCalendarDate(dateStr: String): Boolean {
-        if (!DATE_REGEX.matches(dateStr)) return false
-        return try {
-            LocalDate.parse(dateStr)
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun sanitizeText(value: String?, maxLen: Int): String? {
-        return value?.take(maxLen)?.replace(HTML_TAG_REGEX, "")?.trim()
-    }
+    private fun Reminder.toSyncReminder() =
+        SyncReminder(type, frequency, timeOfDay, nextDate, isActive ?: true)
 }

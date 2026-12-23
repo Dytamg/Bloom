@@ -1,13 +1,19 @@
 pub mod crypto;
+pub mod dashboard_metrics;
 pub mod domain;
 pub mod jni_bridge;
 pub mod prediction_engine;
 pub mod symptom_cycle;
+pub mod sync_codec;
+pub mod validation;
 
 pub use crypto::*;
+pub use dashboard_metrics::*;
 pub use domain::*;
 pub use jni_bridge::*;
 pub use symptom_cycle::*;
+pub use sync_codec::*;
+pub use validation::*;
 
 #[cfg(test)]
 pub(crate) mod tests {

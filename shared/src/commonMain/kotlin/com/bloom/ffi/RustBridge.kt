@@ -2,7 +2,7 @@ package com.bloom.ffi
 
 import com.bloom.sync.PartnerPermissions
 
-expect class RustBridge {
+expect class RustBridge() {
     fun calculatePhase(lastPeriodDate: String, avgLength: Int): String
     fun analyzeCycleHistory(datesCsv: String): String
 
@@ -24,4 +24,21 @@ expect class RustBridge {
 
     fun encryptForSync(payloadJson: String, sharedKeyBase64: String): String
     fun decryptFromSync(encryptedBase64: String, sharedKeyBase64: String): String
+    fun sha256Hex(input: ByteArray): String
+    fun computeSyncKeyId(key: ByteArray): String
+    fun constantTimeEquals(a: String, b: String): Boolean
+    fun wrapSyncEnvelope(key: ByteArray, ciphertextBase64: String): String
+    fun unwrapSyncEnvelope(rawBlob: String): Pair<String?, String>
+    fun sanitizeEntryInput(
+        intensity: Int,
+        notes: String?,
+        sexualRelations: String?,
+        painLevel: Int?,
+        symptoms: String?
+    ): com.bloom.tracker.SanitizedEntryInput
+    fun validateSyncPayloadJson(requestJson: String): String
+    fun buildPartnerPayloadJson(requestJson: String): String
+    fun classifyBirthControlJson(inputJson: String): String
+    fun computeCycleStatsJson(requestJson: String): String
+    fun computeDashboardSnapshotJson(requestJson: String): String
 }

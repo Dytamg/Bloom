@@ -109,6 +109,7 @@ pub fn get_partner_permissions_internal() -> PartnerPermissions {
 pub struct SyncEntry {
     pub date: String,
     pub intensity: i32,
+    #[serde(default)]
     pub notes: Option<String>,
     #[serde(rename = "sexualRelations", alias = "sexual_relations", default)]
     pub sexual_relations: Option<String>,

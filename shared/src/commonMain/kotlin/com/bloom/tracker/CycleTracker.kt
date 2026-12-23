@@ -35,6 +35,15 @@ data class CyclePrediction(
     val is_irregular: Boolean = false
 )
 
+@Serializable
+data class SanitizedEntryInput(
+    val intensity: Int = 0,
+    val notes: String? = null,
+    val sexualRelations: String? = null,
+    val painLevel: Int? = null,
+    val symptoms: String? = null
+)
+
 data class CycleAnalysis(
     val averageLength: Int,
     val isIrregular: Boolean
@@ -88,26 +97,6 @@ class CycleTracker(
     private val _refreshGeneration = MutableStateFlow(0L)
     val refreshGeneration: StateFlow<Long> = _refreshGeneration.asStateFlow()
 
-    private fun sanitizeNote(note: String?): String? {
-        if (note == null) return null
-        return note.replace(Regex("<[^>]*>"), "").take(500).trim()
-    }
-
-    private fun sanitizeSymptoms(symptoms: String?): String? {
-        if (symptoms.isNullOrBlank()) return null
-        val allowMap = mapOf(
-            "cramps" to "Cramps",
-            "headaches" to "Headaches",
-            "breast pain" to "Breast Pain",
-            "back pain" to "Back Pain",
-            "nausea" to "Nausea"
-        )
-        val filtered = symptoms.split(",")
-            .mapNotNull { allowMap[it.trim().lowercase()] }
-            .distinct()
-        return if (filtered.isEmpty()) null else filtered.joinToString(",")
-    }
-
     fun logNewPeriod(
         date: LocalDate, 
         intensity: Int, 
@@ -122,19 +111,17 @@ class CycleTracker(
                 if (isReadOnlyMode()) return@withLock
                 val dateStr = date.toString()
                 val existing = cycleQueries.selectEntryByDate(dateStr).executeAsOneOrNull()
-                val validIntensity = intensity.coerceIn(0, 5)
-                val validPainLevel = (painLevel ?: existing?.painLevel)?.coerceIn(0, 10)
-                val finalNotes = if (notes != null) {
-                    if (notes.isEmpty()) null else sanitizeNote(notes)
-                } else {
-                    existing?.notes
-                }
-                val finalSymptoms = if (symptoms != null) {
-                    if (symptoms.isEmpty()) null else sanitizeSymptoms(symptoms)
-                } else {
-                    existing?.symptoms
-                }
-                cycleQueries.insertEntry(dateStr, validIntensity, finalNotes, sexualRelations ?: existing?.sexualRelations, validPainLevel, finalSymptoms)
+                val cleaned = rustBridge.sanitizeEntryInput(
+                    intensity = intensity,
+                    notes = notes?.takeIf { it.isNotEmpty() },
+                    sexualRelations = sexualRelations,
+                    painLevel = painLevel ?: existing?.painLevel,
+                    symptoms = symptoms?.takeIf { it.isNotEmpty() }
+                )
+                val finalNotes = if (notes != null) cleaned.notes else existing?.notes
+                val finalSymptoms = if (symptoms != null) cleaned.symptoms else existing?.symptoms
+                val finalSexual = cleaned.sexualRelations ?: existing?.sexualRelations
+                cycleQueries.insertEntry(dateStr, cleaned.intensity, finalNotes, finalSexual, cleaned.painLevel, finalSymptoms)
                 refreshCycleStateInternal()
             }
         }
@@ -147,7 +134,13 @@ class CycleTracker(
                 if (isReadOnlyMode()) return@withLock
                 val dateStr = date.toString()
                 val existing = cycleQueries.selectEntryByDate(dateStr).executeAsOneOrNull()
-                val cleanRelation = relation?.take(50)
+                val cleanRelation = rustBridge.sanitizeEntryInput(
+                    intensity = existing?.intensity ?: 0,
+                    notes = null,
+                    sexualRelations = relation,
+                    painLevel = null,
+                    symptoms = null
+                ).sexualRelations
                 if (existing != null) {
                     cycleQueries.insertEntry(dateStr, existing.intensity, existing.notes, cleanRelation, existing.painLevel, existing.symptoms)
                 } else {
@@ -238,13 +231,23 @@ class CycleTracker(
         coroutineScope.launch(Dispatchers.Default) {
             trackerMutex.withLock {
                 if (isReadOnlyMode()) return@withLock
-                val sanitized = sanitizeNote(notes)
-                val cleanSymptoms = sanitizeSymptoms(symptoms)
-                val validIntensity = intensity.coerceIn(0, 5)
-                val validPain = painLevel?.coerceIn(0, 10)
+                val cleaned = rustBridge.sanitizeEntryInput(
+                    intensity = intensity,
+                    notes = notes,
+                    sexualRelations = sexualRelations,
+                    painLevel = painLevel,
+                    symptoms = symptoms
+                )
                 cycleQueries.transaction {
                     processPeriodDayRange(
-                        startDate, endDate, validIntensity, sanitized, sexualRelations, validPain, symptoms, cleanSymptoms
+                        startDate,
+                        endDate,
+                        cleaned.intensity,
+                        cleaned.notes,
+                        cleaned.sexualRelations,
+                        cleaned.painLevel,
+                        symptoms,
+                        cleaned.symptoms
                     )
                 }
                 refreshCycleStateInternal()

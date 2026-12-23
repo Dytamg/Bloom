@@ -242,10 +242,17 @@ fun MainDashboard(
         val daysNoBleedBadge = (visualState as? DashboardVisualState.NonBleedingSymptomCycle)
             ?.daysSinceLastBleeding
             ?.takeIf { canShowSymptoms && symptomSummary.episodesTracked > 0 }
+        val unifiedBreakdownText = (visualState as? DashboardVisualState.NonBleedingSymptomCycle)
+            ?.takeIf { canShowSymptoms && it.summary.bleedingAnchors > 0 && it.summary.symptomOnlyAnchors > 0 }
+            ?.let {
+                AppStrings.get("unified_cycle_breakdown")
+                    .replace("%1d", it.summary.bleedingAnchors.toString())
+                    .replace("%2d", it.summary.symptomOnlyAnchors.toString())
+            }
         val confidenceBadgeText = (visualState as? DashboardVisualState.NonBleedingSymptomCycle)
             ?.takeIf { canShowSymptoms && it.summary.anchorEpisodes >= 3 && it.summary.confidence != "None" }
             ?.let { localizedConfidenceBadge(it.summary.confidence) }
-        if (daysNoBleedBadge != null || confidenceBadgeText != null) {
+        if (daysNoBleedBadge != null || unifiedBreakdownText != null || confidenceBadgeText != null) {
             Column(
                 modifier = Modifier.padding(bottom = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -262,6 +269,21 @@ fun MainDashboard(
                             text = AppStrings.get("days_since_last_bleed").replace("%d", daysNoBleedBadge.toString()),
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = Color(0xFF573B75),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                if (unifiedBreakdownText != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFFF3F4F6))
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = unifiedBreakdownText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = Color(0xFF4B5563),
                             textAlign = TextAlign.Center
                         )
                     }

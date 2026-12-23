@@ -10,6 +10,9 @@ const CLUSTER_GAP_DAYS: i64 = 7;
 const MIN_PERIOD_DAYS: u32 = 21;
 const MAX_PERIOD_DAYS: u32 = 40;
 const ANCHOR_MIN_WEIGHT: f64 = 0.55;
+const PRIMARY_BLEED_WEIGHT: f64 = 2.0;
+const SPOTTING_WEIGHT: f64 = 0.85;
+const MAX_PMS_LEAD_DAYS: i64 = 5;
 const PRIOR_SIGMA_DAYS: f64 = 6.0;
 const PRIOR_WEIGHT: f64 = 0.25;
 const DEFAULT_PRIOR_DAYS: f64 = 28.5;
@@ -39,11 +42,22 @@ struct SymptomEpisode {
     weight: f64,
 }
 
+#[derive(Clone, Debug)]
+struct CycleAnchor {
+    display_date: Date,
+    aligned_date: Date,
+    weight: f64,
+}
+
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SymptomCycleAnalysis {
     pub episodes_tracked: u32,
     pub anchor_episodes: u32,
+    pub bleeding_anchors: u32,
+    pub symptom_only_anchors: u32,
+    pub pms_lead_days: u32,
+    pub has_recent_symptom_trigger: bool,
     pub total_symptom_days: u32,
     pub avg_episode_duration_days: u32,
     pub current_day_of_symptom_cycle: i64,
@@ -62,6 +76,10 @@ impl Default for SymptomCycleAnalysis {
         Self {
             episodes_tracked: 0,
             anchor_episodes: 0,
+            bleeding_anchors: 0,
+            symptom_only_anchors: 0,
+            pms_lead_days: 0,
+            has_recent_symptom_trigger: false,
             total_symptom_days: 0,
             avg_episode_duration_days: 0,
             current_day_of_symptom_cycle: 0,
@@ -83,6 +101,12 @@ struct PeriodScanResult {
     z: f64,
     p_value: f64,
     n_eff: f64,
+}
+
+struct ParsedTimeline {
+    primary_bleed_dates: Vec<Date>,
+    spotting_dates: Vec<Date>,
+    symptom_days: Vec<WeightedDay>,
 }
 
 fn symptom_token_weight(token: &str) -> f64 {
@@ -120,41 +144,58 @@ fn collect_symptom_tokens(raw: Option<&str>, into: &mut BTreeSet<String>) {
     }
 }
 
-fn parse_weighted_post_bleed_days(
-    history_json: &str,
-    latest_bleeding: Option<Date>,
-) -> Vec<WeightedDay> {
-    if history_json.is_empty() || history_json.len() > MAX_JNI_INPUT_BYTES {
-        return Vec::new();
-    }
-    let Ok(rows) = serde_json::from_str::<Vec<SymptomEntryRow<'_>>>(history_json) else {
-        return Vec::new();
+fn record_timeline_row(
+    row: &SymptomEntryRow<'_>,
+    primary_bleed: &mut BTreeSet<Date>,
+    spotting: &mut BTreeSet<Date>,
+    symptoms: &mut BTreeMap<Date, (i32, BTreeSet<String>)>,
+) {
+    let Some(date) = parse_iso_date(row.date) else {
+        return;
     };
-    let mut by_date: BTreeMap<Date, (i32, BTreeSet<String>)> = BTreeMap::new();
-    for row in rows {
-        if row.intensity != 0 {
-            continue;
-        }
-        let Some(date) = parse_iso_date(row.date) else {
-            continue;
-        };
-        if latest_bleeding.is_some_and(|b| date <= b) {
-            continue;
-        }
+    if row.intensity >= 2 {
+        primary_bleed.insert(date);
+    } else if row.intensity == 1 {
+        spotting.insert(date);
+    } else {
         let pain = row.pain_level.unwrap_or(0).clamp(0, 10);
-        let entry = by_date.entry(date).or_insert_with(|| (0, BTreeSet::new()));
+        let entry = symptoms.entry(date).or_insert_with(|| (0, BTreeSet::new()));
         entry.0 = entry.0.max(pain);
         collect_symptom_tokens(row.symptoms, &mut entry.1);
     }
+}
 
-    by_date
+fn parse_timeline(history_json: &str) -> ParsedTimeline {
+    let empty = ParsedTimeline {
+        primary_bleed_dates: Vec::new(),
+        spotting_dates: Vec::new(),
+        symptom_days: Vec::new(),
+    };
+    if history_json.is_empty() || history_json.len() > MAX_JNI_INPUT_BYTES {
+        return empty;
+    }
+    let Ok(rows) = serde_json::from_str::<Vec<SymptomEntryRow<'_>>>(history_json) else {
+        return empty;
+    };
+    let mut primary_bleed = BTreeSet::new();
+    let mut spotting = BTreeSet::new();
+    let mut symptoms = BTreeMap::new();
+    for row in rows {
+        record_timeline_row(&row, &mut primary_bleed, &mut spotting, &mut symptoms);
+    }
+    let symptom_days = symptoms
         .into_iter()
         .filter(|(_, (pain, tokens))| *pain > 0 || !tokens.is_empty())
         .map(|(date, (pain, tokens))| WeightedDay {
             date,
             weight: compute_day_weight(pain, &tokens),
         })
-        .collect()
+        .collect();
+    ParsedTimeline {
+        primary_bleed_dates: primary_bleed.into_iter().collect(),
+        spotting_dates: spotting.into_iter().collect(),
+        symptom_days,
+    }
 }
 
 fn cluster_weighted_episodes(days: &[WeightedDay]) -> Vec<SymptomEpisode> {
@@ -190,6 +231,44 @@ fn cluster_weighted_episodes(days: &[WeightedDay]) -> Vec<SymptomEpisode> {
     episodes
 }
 
+fn cluster_dates_as_anchors(dates: &[Date], weight: f64) -> Vec<SymptomEpisode> {
+    let weighted: Vec<WeightedDay> = dates.iter().map(|&date| WeightedDay { date, weight }).collect();
+    cluster_weighted_episodes(&weighted)
+}
+
+fn is_near_any_start(date: Date, starts: &[SymptomEpisode]) -> bool {
+    starts
+        .iter()
+        .any(|ep| days_between(ep.start, date).abs() <= CLUSTER_GAP_DAYS)
+}
+
+fn learn_pms_lead_days(bleed_starts: &[SymptomEpisode], symptom_days: &[WeightedDay]) -> i64 {
+    let mut leads = Vec::new();
+    for bleed in bleed_starts {
+        let earliest_pms = symptom_days
+            .iter()
+            .filter(|d| d.weight >= ANCHOR_MIN_WEIGHT)
+            .map(|d| days_between(d.date, bleed.start))
+            .filter(|&lead| (1..=MAX_PMS_LEAD_DAYS).contains(&lead))
+            .max();
+        if let Some(lead) = earliest_pms {
+            leads.push(lead);
+        }
+    }
+    if leads.is_empty() {
+        return 0;
+    }
+    leads.sort_unstable();
+    leads[leads.len() / 2]
+}
+
+fn shift_date_forward(date: Date, days: i64) -> Date {
+    if days <= 0 {
+        return date;
+    }
+    date.checked_add(jiff::ToSpan::days(days)).unwrap_or(date)
+}
+
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn avg_episode_duration(episodes: &[SymptomEpisode]) -> u32 {
     if episodes.is_empty() {
@@ -212,7 +291,7 @@ fn rayleigh_p_value(n_eff: f64, r: f64) -> f64 {
 
 #[allow(clippy::cast_precision_loss)]
 fn evaluate_period(
-    episodes: &[SymptomEpisode],
+    anchors: &[CycleAnchor],
     origin: Date,
     period: u32,
     prior_mu: f64,
@@ -223,13 +302,13 @@ fn evaluate_period(
     let mut sum_cos = 0.0_f64;
     let mut sum_sin = 0.0_f64;
 
-    for ep in episodes {
-        let t = days_between(origin, ep.start) as f64;
+    for anchor in anchors {
+        let t = days_between(origin, anchor.aligned_date) as f64;
         let angle = TAU * (t / p_f);
-        sum_w += ep.weight;
-        sum_w2 += ep.weight * ep.weight;
-        sum_cos += ep.weight * angle.cos();
-        sum_sin += ep.weight * angle.sin();
+        sum_w += anchor.weight;
+        sum_w2 += anchor.weight * anchor.weight;
+        sum_cos += anchor.weight * angle.cos();
+        sum_sin += anchor.weight * angle.sin();
     }
 
     let n_eff = if sum_w2 > 0.0 { (sum_w * sum_w) / sum_w2 } else { 0.0 };
@@ -249,8 +328,8 @@ fn evaluate_period(
     (z + prior_term, result)
 }
 
-fn scan_best_period(episodes: &[SymptomEpisode], prior_mu: f64) -> PeriodScanResult {
-    let Some(first) = episodes.first() else {
+fn scan_best_period(anchors: &[CycleAnchor], prior_mu: f64) -> PeriodScanResult {
+    let Some(first) = anchors.first() else {
         return PeriodScanResult {
             period: 28,
             r: 0.0,
@@ -268,7 +347,7 @@ fn scan_best_period(episodes: &[SymptomEpisode], prior_mu: f64) -> PeriodScanRes
         n_eff: 0.0,
     };
     for period in MIN_PERIOD_DAYS..=MAX_PERIOD_DAYS {
-        let (score, candidate) = evaluate_period(episodes, first.start, period, prior_mu);
+        let (score, candidate) = evaluate_period(anchors, first.aligned_date, period, prior_mu);
         if score > best_score {
             best_score = score;
             best = candidate;
@@ -303,18 +382,54 @@ fn classify_confidence(anchor_count: usize, scan: &PeriodScanResult) -> (&'stati
     ("None", false)
 }
 
-fn select_anchor_episodes(weighted_days: &[WeightedDay], fallback: &[SymptomEpisode]) -> Vec<SymptomEpisode> {
-    let high_weight_days: Vec<WeightedDay> = weighted_days
+fn select_symptom_anchors(
+    non_overlap_days: &[WeightedDay],
+    fallback: &[SymptomEpisode],
+    allow_weak_fallback: bool,
+) -> Vec<SymptomEpisode> {
+    let high_days: Vec<WeightedDay> = non_overlap_days
         .iter()
         .filter(|d| d.weight >= ANCHOR_MIN_WEIGHT)
         .cloned()
         .collect();
-    let anchored = cluster_weighted_episodes(&high_weight_days);
-    if anchored.len() >= 2 {
+    let anchored = cluster_weighted_episodes(&high_days);
+    if anchored.len() >= 2 || !allow_weak_fallback {
         anchored
     } else {
         fallback.to_vec()
     }
+}
+
+fn build_unified_anchors(
+    bleed_eps: &[SymptomEpisode],
+    spotting_eps: &[SymptomEpisode],
+    symptom_eps: &[SymptomEpisode],
+    pms_lead_days: i64,
+) -> Vec<CycleAnchor> {
+    let mut anchors = Vec::new();
+    for ep in bleed_eps {
+        anchors.push(CycleAnchor {
+            display_date: ep.start,
+            aligned_date: ep.start,
+            weight: ep.weight,
+        });
+    }
+    for ep in spotting_eps {
+        anchors.push(CycleAnchor {
+            display_date: ep.start,
+            aligned_date: ep.start,
+            weight: ep.weight,
+        });
+    }
+    for ep in symptom_eps {
+        anchors.push(CycleAnchor {
+            display_date: ep.start,
+            aligned_date: shift_date_forward(ep.start, pms_lead_days),
+            weight: ep.weight,
+        });
+    }
+    anchors.sort_by_key(|a| a.display_date);
+    anchors
 }
 
 fn normalize_prior_length(prior_cycle_length: i32) -> f64 {
@@ -325,49 +440,149 @@ fn normalize_prior_length(prior_cycle_length: i32) -> f64 {
     }
 }
 
-/// Runs weighted circular/Rayleigh periodicity analysis over post-bleed Flow-0 symptoms
-/// relative to an explicit `reference_date`, preventing flare pseudoreplication and
-/// gating predictions behind a finite-sample Rayleigh significance check.
-#[must_use]
-pub fn analyze_symptom_cycle_at_date(
-    history_json: &str,
-    latest_bleeding_date: &str,
+fn has_symptom_trigger_after_latest_bleed(
+    bleed_eps: &[SymptomEpisode],
+    symptom_eps: &[SymptomEpisode],
+) -> bool {
+    let Some(latest_symptom) = symptom_eps.last() else {
+        return false;
+    };
+    let Some(latest_bleed) = bleed_eps.last() else {
+        return true;
+    };
+    days_between(latest_bleed.start, latest_symptom.start) > CLUSTER_GAP_DAYS
+}
+
+fn latest_display_date(
+    unified_anchors: &[CycleAnchor],
+    all_symptom_eps: &[SymptomEpisode],
+    fallback: Date,
+) -> Date {
+    unified_anchors
+        .last()
+        .map(|a| a.display_date)
+        .or_else(|| all_symptom_eps.last().map(|e| e.start))
+        .unwrap_or(fallback)
+}
+
+fn round_4(value: f64) -> f64 {
+    (value * 10_000.0).round() / 10_000.0
+}
+
+fn to_u32_len(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+struct AnalysisInputs<'a> {
+    bleed_eps: &'a [SymptomEpisode],
+    symptom_anchor_eps: &'a [SymptomEpisode],
+    all_symptom_eps: &'a [SymptomEpisode],
+    unified_anchors: &'a [CycleAnchor],
+    timeline: &'a ParsedTimeline,
+    pms_lead_days: i64,
     prior_cycle_length: i32,
     reference_date: Date,
-) -> String {
-    let latest_bleed = parse_iso_date(latest_bleeding_date);
-    let weighted_days = parse_weighted_post_bleed_days(history_json, latest_bleed);
-    if weighted_days.is_empty() {
-        return serde_json::to_string(&SymptomCycleAnalysis::default()).unwrap_or_default();
-    }
+}
 
-    let all_episodes = cluster_weighted_episodes(&weighted_days);
-    let anchor_episodes = select_anchor_episodes(&weighted_days, &all_episodes);
-    let scan = scan_best_period(&anchor_episodes, normalize_prior_length(prior_cycle_length));
-    let (confidence, has_predicted_interval) = classify_confidence(anchor_episodes.len(), &scan);
-
-    let latest_anchor_start = anchor_episodes.last().map_or(reference_date, |e| e.start);
-    let last_day = weighted_days.last().map_or(reference_date, |d| d.date);
-    let current_day = (days_between(latest_anchor_start, reference_date) + 1).max(1);
-    let days_since_last = days_between(last_day, reference_date);
-
+fn build_analysis_json(inputs: &AnalysisInputs<'_>) -> String {
+    let scan = scan_best_period(
+        inputs.unified_anchors,
+        normalize_prior_length(inputs.prior_cycle_length),
+    );
+    let (confidence, has_predicted_interval) =
+        classify_confidence(inputs.unified_anchors.len(), &scan);
+    let anchor_start = latest_display_date(
+        inputs.unified_anchors,
+        inputs.all_symptom_eps,
+        inputs.reference_date,
+    );
+    let current_day = (days_between(anchor_start, inputs.reference_date) + 1).max(1);
+    let last_symptom_date = inputs
+        .timeline
+        .symptom_days
+        .last()
+        .map_or(inputs.reference_date, |d| d.date);
+    let days_since_symptom = days_between(last_symptom_date, inputs.reference_date);
+    let duration_source = if inputs.symptom_anchor_eps.is_empty() {
+        inputs.all_symptom_eps
+    } else {
+        inputs.symptom_anchor_eps
+    };
     let result = SymptomCycleAnalysis {
-        episodes_tracked: u32::try_from(all_episodes.len()).unwrap_or(u32::MAX),
-        anchor_episodes: u32::try_from(anchor_episodes.len()).unwrap_or(u32::MAX),
-        total_symptom_days: u32::try_from(weighted_days.len()).unwrap_or(u32::MAX),
-        avg_episode_duration_days: avg_episode_duration(&anchor_episodes),
+        episodes_tracked: to_u32_len(inputs.bleed_eps.len() + inputs.all_symptom_eps.len()),
+        anchor_episodes: to_u32_len(inputs.unified_anchors.len()),
+        bleeding_anchors: to_u32_len(inputs.bleed_eps.len()),
+        symptom_only_anchors: to_u32_len(inputs.symptom_anchor_eps.len()),
+        pms_lead_days: u32::try_from(inputs.pms_lead_days.max(0)).unwrap_or(0),
+        has_recent_symptom_trigger: has_symptom_trigger_after_latest_bleed(
+            inputs.bleed_eps,
+            inputs.symptom_anchor_eps,
+        ),
+        total_symptom_days: to_u32_len(inputs.timeline.symptom_days.len()),
+        avg_episode_duration_days: avg_episode_duration(duration_source),
         current_day_of_symptom_cycle: current_day,
         estimated_length_days: scan.period,
         has_predicted_interval,
-        is_in_active_episode: (0..=1).contains(&days_since_last),
+        is_in_active_episode: !inputs.timeline.symptom_days.is_empty()
+            && (0..=1).contains(&days_since_symptom),
         days_until_next_expected: has_predicted_interval
             .then(|| i64::from(scan.period) - current_day),
-        rayleigh_r: (scan.r * 10_000.0).round() / 10_000.0,
-        rayleigh_z: (scan.z * 10_000.0).round() / 10_000.0,
-        p_value: (scan.p_value * 10_000.0).round() / 10_000.0,
+        rayleigh_r: round_4(scan.r),
+        rayleigh_z: round_4(scan.z),
+        p_value: round_4(scan.p_value),
         confidence,
     };
     serde_json::to_string(&result).unwrap_or_default()
+}
+
+/// Unified hierarchical hybrid cycle engine for hormonal IUD/progestin users.
+/// Combines primary bleeding starts (`intensity >= 2`, weight 2.0), isolated spotting
+/// (`intensity == 1`, weight 0.85), and non-overlapping high-specificity Flow-0 symptom
+/// episodes (shifted by learned PMS lead time) inside a single circular/Rayleigh scan.
+#[must_use]
+pub fn analyze_symptom_cycle_at_date(
+    history_json: &str,
+    _latest_bleeding_date: &str,
+    prior_cycle_length: i32,
+    reference_date: Date,
+) -> String {
+    let timeline = parse_timeline(history_json);
+    if timeline.symptom_days.is_empty() && timeline.spotting_dates.is_empty() {
+        return serde_json::to_string(&SymptomCycleAnalysis::default()).unwrap_or_default();
+    }
+
+    let bleed_eps = cluster_dates_as_anchors(&timeline.primary_bleed_dates, PRIMARY_BLEED_WEIGHT);
+    let isolated_spotting: Vec<Date> = timeline
+        .spotting_dates
+        .iter()
+        .copied()
+        .filter(|&d| !is_near_any_start(d, &bleed_eps))
+        .collect();
+    let spotting_eps = cluster_dates_as_anchors(&isolated_spotting, SPOTTING_WEIGHT);
+    let pms_lead_days = learn_pms_lead_days(&bleed_eps, &timeline.symptom_days);
+
+    let non_overlap_days: Vec<WeightedDay> = timeline
+        .symptom_days
+        .iter()
+        .filter(|d| !is_near_any_start(d.date, &bleed_eps))
+        .cloned()
+        .collect();
+    let all_symptom_eps = cluster_weighted_episodes(&non_overlap_days);
+    let allow_weak = bleed_eps.is_empty() && spotting_eps.is_empty();
+    let symptom_anchor_eps = select_symptom_anchors(&non_overlap_days, &all_symptom_eps, allow_weak);
+    let unified_anchors =
+        build_unified_anchors(&bleed_eps, &spotting_eps, &symptom_anchor_eps, pms_lead_days);
+
+    build_analysis_json(&AnalysisInputs {
+        bleed_eps: &bleed_eps,
+        symptom_anchor_eps: &symptom_anchor_eps,
+        all_symptom_eps: &all_symptom_eps,
+        unified_anchors: &unified_anchors,
+        timeline: &timeline,
+        pms_lead_days,
+        prior_cycle_length,
+        reference_date,
+    })
 }
 
 #[must_use]
@@ -415,7 +630,6 @@ mod tests {
         assert_eq!(v1["hasPredictedInterval"], false);
         assert_eq!(v1["confidence"], "None");
 
-        // Pseudoreplication guard: 3-day flares x 2 episodes MUST count as 2 episodes, not 6
         let two_multiday = r#"[
             {"date":"2026-03-01","intensity":0,"painLevel":5,"symptoms":"Cramps"},
             {"date":"2026-03-02","intensity":0,"painLevel":4,"symptoms":"Cramps"},
@@ -443,12 +657,15 @@ mod tests {
             {"date":"2026-04-01","intensity":0,"painLevel":6,"symptoms":"Cramps,Breast Pain"}
         ]"#;
         let v = parse(&analyze_symptom_cycle_at_date(history, "2026-01-05", 29, date(2026, 4, 8)));
-        assert_eq!(v["episodesTracked"], 3);
-        assert_eq!(v["anchorEpisodes"], 3);
+        assert_eq!(v["bleedingAnchors"], 1);
+        assert_eq!(v["symptomOnlyAnchors"], 3);
+        assert_eq!(v["pmsLeadDays"], 2);
+        assert_eq!(v["episodesTracked"], 4);
+        assert_eq!(v["anchorEpisodes"], 4);
         assert_eq!(v["hasPredictedInterval"], true);
         assert_eq!(v["confidence"], "High");
         let len = v["estimatedLengthDays"].as_i64().unwrap();
-        assert!((29..=30).contains(&len), "Expected 29..=30 for [29, 30] intervals, got {len}");
+        assert!((29..=30).contains(&len), "Expected 29..=30, got {len}");
         assert_eq!(v["currentDayOfSymptomCycle"], 8);
         assert_eq!(v["daysUntilNextExpected"], len - 8);
         assert!(v["rayleighR"].as_f64().unwrap() > 0.98);
@@ -457,7 +674,6 @@ mod tests {
 
     #[test]
     fn test_skipped_month_folds_cleanly_onto_28_day_period() {
-        // User logs day 0, skips day 28, logs day 56 and day 84
         let history = r#"[
             {"date":"2026-01-01","intensity":0,"painLevel":5,"symptoms":"Cramps"},
             {"date":"2026-02-26","intensity":0,"painLevel":5,"symptoms":"Cramps"},
@@ -491,7 +707,6 @@ mod tests {
 
     #[test]
     fn test_non_periodic_random_cramps_fail_significance_gate() {
-        // Chaotic spacing: gaps 12, 16, 20, 11 -> no coherent cycle in 21..=40
         let history = r#"[
             {"date":"2026-01-01","intensity":0,"painLevel":5,"symptoms":"Cramps"},
             {"date":"2026-01-13","intensity":0,"painLevel":5,"symptoms":"Cramps"},
@@ -518,5 +733,83 @@ mod tests {
         assert_eq!(v["anchorEpisodes"], 3);
         assert_eq!(v["hasPredictedInterval"], true);
         assert_eq!(v["estimatedLengthDays"], 28);
+    }
+
+    #[test]
+    fn test_intermittent_iud_unifies_bleeding_and_symptom_only_months() {
+        let history = r#"[
+            {"date":"2026-01-03","intensity":0,"painLevel":4,"symptoms":"Cramps"},
+            {"date":"2026-01-05","intensity":3},
+            {"date":"2026-02-01","intensity":0,"painLevel":5,"symptoms":"Cramps"},
+            {"date":"2026-03-02","intensity":3},
+            {"date":"2026-04-01","intensity":0,"painLevel":5,"symptoms":"Cramps"},
+            {"date":"2026-05-01","intensity":0,"painLevel":5,"symptoms":"Cramps"},
+            {"date":"2026-06-01","intensity":3},
+            {"date":"2026-07-01","intensity":0,"painLevel":5,"symptoms":"Cramps"}
+        ]"#;
+        let v = parse(&analyze_symptom_cycle_at_date(history, "2026-06-01", 29, date(2026, 7, 8)));
+        assert_eq!(v["bleedingAnchors"], 3);
+        assert_eq!(v["symptomOnlyAnchors"], 4);
+        assert_eq!(v["anchorEpisodes"], 7);
+        assert_eq!(v["pmsLeadDays"], 2);
+        assert_eq!(v["hasRecentSymptomTrigger"], true);
+        assert_eq!(v["hasPredictedInterval"], true);
+        assert_eq!(v["confidence"], "High");
+        let len = v["estimatedLengthDays"].as_i64().unwrap();
+        assert!((29..=30).contains(&len), "Expected 29..=30 across 7 unified months, got {len}");
+        assert_eq!(v["currentDayOfSymptomCycle"], 8);
+        assert_eq!(v["daysUntilNextExpected"], len - 8);
+        assert!(v["rayleighR"].as_f64().unwrap() > 0.90);
+    }
+
+    #[test]
+    fn test_pms_before_bleed_merges_without_double_counting_and_learns_offset() {
+        let history = r#"[
+            {"date":"2026-01-02","intensity":0,"painLevel":4,"symptoms":"Cramps"},
+            {"date":"2026-01-05","intensity":3},
+            {"date":"2026-02-01","intensity":0,"painLevel":4,"symptoms":"Cramps"},
+            {"date":"2026-02-04","intensity":3},
+            {"date":"2026-03-03","intensity":0,"painLevel":5,"symptoms":"Cramps"},
+            {"date":"2026-03-06","intensity":3},
+            {"date":"2026-04-02","intensity":0,"painLevel":5,"symptoms":"Cramps"}
+        ]"#;
+        let v = parse(&analyze_symptom_cycle_at_date(history, "2026-03-06", 30, date(2026, 4, 5)));
+        assert_eq!(v["bleedingAnchors"], 3);
+        assert_eq!(v["symptomOnlyAnchors"], 1);
+        assert_eq!(v["anchorEpisodes"], 4);
+        assert_eq!(v["pmsLeadDays"], 3);
+        assert_eq!(v["hasRecentSymptomTrigger"], true);
+        assert_eq!(v["hasPredictedInterval"], true);
+        assert_eq!(v["estimatedLengthDays"], 30);
+        assert_eq!(v["confidence"], "High");
+    }
+
+    #[test]
+    fn test_isolated_spotting_has_lower_weight_and_does_not_mask_symptom_trigger() {
+        let history = r#"[
+            {"date":"2026-01-01","intensity":3},
+            {"date":"2026-01-31","intensity":3},
+            {"date":"2026-02-15","intensity":1},
+            {"date":"2026-03-02","intensity":0,"painLevel":5,"symptoms":"Cramps"},
+            {"date":"2026-04-01","intensity":3}
+        ]"#;
+        let v = parse(&analyze_symptom_cycle_at_date(history, "2026-04-01", 30, date(2026, 4, 10)));
+        assert_eq!(v["bleedingAnchors"], 3);
+        assert_eq!(v["symptomOnlyAnchors"], 1);
+        assert_eq!(v["hasRecentSymptomTrigger"], false);
+        assert_eq!(v["hasPredictedInterval"], true);
+        let len = v["estimatedLengthDays"].as_i64().unwrap();
+        assert!((29..=31).contains(&len), "Expected 29..=31 despite mid-cycle spotting, got {len}");
+    }
+
+    #[test]
+    fn test_weak_headache_does_not_fire_early_symptom_trigger() {
+        let history = r#"[
+            {"date":"2026-01-01","intensity":3},
+            {"date":"2026-01-29","intensity":0,"painLevel":0,"symptoms":"Headaches"}
+        ]"#;
+        let v = parse(&analyze_symptom_cycle_at_date(history, "2026-01-01", 28, date(2026, 1, 30)));
+        assert_eq!(v["bleedingAnchors"], 1);
+        assert_eq!(v["hasRecentSymptomTrigger"], false);
     }
 }

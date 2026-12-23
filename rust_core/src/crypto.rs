@@ -8,11 +8,15 @@ use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
 };
 use rand_core::{OsRng, RngCore};
+use sha2::{Digest, Sha256};
 use std::sync::Mutex;
+use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 pub const MAX_JNI_INPUT_BYTES: usize = 1024 * 1024; // 1MB upper bound
 pub const MIN_SALT_BYTES: usize = 16;
+pub const SYNC_ENVELOPE_PREFIX: &str = "BLOOM_V2:";
+const SYNC_KEY_ID_PREFIX: &[u8] = b"bloom_sync_key_id_v1:";
 
 pub static MASTER_KEY: Mutex<Option<Zeroizing<Vec<u8>>>> = Mutex::new(None);
 
@@ -225,6 +229,67 @@ pub fn decrypt_from_sync_internal(
         .map(|s| Zeroizing::new(s.to_owned()))
 }
 
+fn bytes_to_lower_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[usize::from(b >> 4)] as char);
+        out.push(HEX[usize::from(b & 0x0f)] as char);
+    }
+    out
+}
+
+#[must_use]
+pub fn sha256_hex_internal(input: &[u8]) -> String {
+    let digest = Sha256::digest(input);
+    bytes_to_lower_hex(&digest)
+}
+
+#[must_use]
+pub fn compute_sync_key_id_internal(key: &[u8]) -> String {
+    let mut buf = Zeroizing::new(Vec::with_capacity(SYNC_KEY_ID_PREFIX.len() + key.len()));
+    buf.extend_from_slice(SYNC_KEY_ID_PREFIX);
+    buf.extend_from_slice(key);
+    let mut hex = sha256_hex_internal(&buf);
+    hex.truncate(16);
+    hex
+}
+
+#[must_use]
+pub fn constant_time_eq_internal(a: &[u8], b: &[u8]) -> bool {
+    let max_len = a.len().max(b.len());
+    let mut mismatch = subtle::Choice::from(u8::from(a.len() != b.len()));
+    for i in 0..max_len {
+        let byte_a = a.get(i).copied().unwrap_or(0);
+        let byte_b = b.get(i).copied().unwrap_or(0);
+        mismatch |= !byte_a.ct_eq(&byte_b);
+    }
+    bool::from(!mismatch)
+}
+
+#[must_use]
+pub fn wrap_sync_envelope_internal(key: &[u8], ciphertext_base64: &str) -> String {
+    let key_id = compute_sync_key_id_internal(key);
+    format!("{SYNC_ENVELOPE_PREFIX}{key_id}:{ciphertext_base64}")
+}
+
+#[must_use]
+pub fn unwrap_sync_envelope_internal(raw_blob: &str) -> (Option<String>, String) {
+    let Some(after_prefix) = raw_blob.strip_prefix(SYNC_ENVELOPE_PREFIX) else {
+        return (None, raw_blob.to_owned());
+    };
+    let Some(colon_idx) = after_prefix.find(':') else {
+        return (None, raw_blob.to_owned());
+    };
+    if colon_idx == 0 {
+        return (None, raw_blob.to_owned());
+    }
+    (
+        Some(after_prefix[..colon_idx].to_owned()),
+        after_prefix[colon_idx + 1..].to_owned(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,5 +418,56 @@ mod tests {
         assert!(decrypt_payload_internal(&oversized_bytes, "partner_1", &key).is_none());
         assert!(encrypt_for_sync_internal(&oversized, &key_b64).is_none());
         assert!(decrypt_from_sync_internal(&oversized, &key_b64).is_none());
+    }
+
+    #[test]
+    fn test_sha256_hex_matches_known_nist_vectors() {
+        assert_eq!(
+            sha256_hex_internal(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex_internal(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn test_sync_envelope_key_id_wrap_unwrap_and_ct_eq() {
+        let key_a = [1u8; 32];
+        let key_b = [2u8; 32];
+        let id_a1 = compute_sync_key_id_internal(&key_a);
+        let id_a2 = compute_sync_key_id_internal(&key_a);
+        let id_b = compute_sync_key_id_internal(&key_b);
+        assert_eq!(id_a1.len(), 16);
+        assert_eq!(id_a1, id_a2);
+        assert_ne!(id_a1, id_b);
+
+        let wrapped = wrap_sync_envelope_internal(&key_a, "ciphertext_payload");
+        assert!(wrapped.starts_with(&format!("{SYNC_ENVELOPE_PREFIX}{id_a1}:")));
+        assert_eq!(
+            unwrap_sync_envelope_internal(&wrapped),
+            (Some(id_a1), "ciphertext_payload".to_owned())
+        );
+        assert_eq!(
+            unwrap_sync_envelope_internal("legacy_base64_blob"),
+            (None, "legacy_base64_blob".to_owned())
+        );
+        assert_eq!(
+            unwrap_sync_envelope_internal("BLOOM_V2::missing_id"),
+            (None, "BLOOM_V2::missing_id".to_owned())
+        );
+        assert_eq!(
+            unwrap_sync_envelope_internal("BLOOM_V2:no_colon"),
+            (None, "BLOOM_V2:no_colon".to_owned())
+        );
+
+        assert!(constant_time_eq_internal(b"", b""));
+        assert!(constant_time_eq_internal(b"a1b2c3d4e5f60708", b"a1b2c3d4e5f60708"));
+        assert!(!constant_time_eq_internal(b"a1b2c3d4e5f60708", b"a1b2c3d4e5f60709"));
+        assert!(!constant_time_eq_internal(b"a1b2c3d4", b"a1b2c3d4e5f60708"));
+        assert!(!constant_time_eq_internal(b"a1b2c3d4e5f60708", b"a1b2c3d4"));
+        assert!(!constant_time_eq_internal(b"", b"a"));
+        assert!(!constant_time_eq_internal(b"a", b""));
     }
 }

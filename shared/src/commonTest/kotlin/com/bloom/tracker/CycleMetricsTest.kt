@@ -145,6 +145,35 @@ class CycleMetricsTest {
         val day43 = computeCycleStats(listOf(entry(1, "2026-05-04", intensity = 2)), today)
         assertEquals(43, day43.currentBleedingDay)
         assertTrue(shouldUseSymptomCycleMode(iud, day43, 28, isPartnerView = false, shareCyclePhase = true))
+
+        // Early auto-trigger: on day 25+ (avgLength - 3), a high-specificity symptom episode
+        // switches out of "Period late" without waiting until day 43.
+        val day24 = computeCycleStats(listOf(entry(1, "2026-05-23", intensity = 2)), today)
+        assertEquals(24, day24.currentBleedingDay)
+        assertFalse(
+            shouldUseSymptomCycleMode(
+                iud, day24, 28, isPartnerView = false, shareCyclePhase = true, hasRecentSymptomTrigger = true
+            )
+        )
+        val day26 = computeCycleStats(listOf(entry(1, "2026-05-21", intensity = 2)), today)
+        assertEquals(26, day26.currentBleedingDay)
+        assertTrue(
+            shouldUseSymptomCycleMode(
+                iud, day26, 28, isPartnerView = false, shareCyclePhase = true, hasRecentSymptomTrigger = true
+            )
+        )
+        // Without a symptom trigger, day 26..42 stays in bleeding mode
+        assertFalse(
+            shouldUseSymptomCycleMode(
+                iud, day26, 28, isPartnerView = false, shareCyclePhase = true, hasRecentSymptomTrigger = false
+            )
+        )
+        // Copper IUD NEVER enters symptom mode even with a symptom trigger
+        assertFalse(
+            shouldUseSymptomCycleMode(
+                bc("Copper IUD"), day26, 28, isPartnerView = false, shareCyclePhase = true, hasRecentSymptomTrigger = true
+            )
+        )
     }
 
     @Test
@@ -356,7 +385,7 @@ class CycleMetricsTest {
         assertTrue(RustBridge.isLoaded, "Host librust_core.so must be loaded in JVM tests")
 
         val entries = listOf(
-            // Pre-bleed PMS and bleeding entry must be ignored
+            // Pre-bleed PMS teaches pmsLeadDays=2 and merges with bleeding without double-counting
             entry(1, "2026-01-03", intensity = 0, painLevel = 4, symptoms = "Cramps"),
             entry(2, "2026-01-05", intensity = 3),
             // Stray mid-cycle headache must NOT break cramp cycle period detection
@@ -377,8 +406,42 @@ class CycleMetricsTest {
         assertTrue(result.estimatedLengthDays in 28..29, "Expected 28..29, got ${result.estimatedLengthDays}")
         assertEquals("High", result.confidence)
         assertTrue(result.episodesTracked >= 3)
-        assertEquals(3, result.anchorEpisodes)
-        assertEquals(5, result.totalSymptomDays)
+        assertEquals(4, result.anchorEpisodes)
+        assertEquals(1, result.bleedingAnchors)
+        assertEquals(3, result.symptomOnlyAnchors)
+        assertEquals(2, result.pmsLeadDays)
+        assertTrue(result.hasRecentSymptomTrigger)
+        assertEquals(6, result.totalSymptomDays)
+    }
+
+    @Test
+    fun testAnalyzeSymptomCycleIntermittentIudUnifiesBleedingAndSymptomMonths() {
+        val bridge = RustBridge()
+        assertTrue(RustBridge.isLoaded, "Host librust_core.so must be loaded in JVM tests")
+
+        val entries = listOf(
+            entry(1, "2026-01-03", intensity = 0, painLevel = 4, symptoms = "Cramps"),
+            entry(2, "2026-01-05", intensity = 3),
+            entry(3, "2026-02-01", intensity = 0, painLevel = 5, symptoms = "Cramps"),
+            entry(4, "2026-03-02", intensity = 3),
+            entry(5, "2026-04-01", intensity = 0, painLevel = 5, symptoms = "Cramps"),
+            entry(6, "2026-05-01", intensity = 0, painLevel = 5, symptoms = "Cramps"),
+            entry(7, "2026-06-01", intensity = 3),
+            entry(8, "2026-07-01", intensity = 0, painLevel = 5, symptoms = "Cramps")
+        )
+        val result = bridge.analyzeSymptomCycle(
+            history = entries,
+            latestBleedingDate = "2026-06-01",
+            priorCycleLength = 29
+        )
+        assertEquals(3, result.bleedingAnchors)
+        assertEquals(4, result.symptomOnlyAnchors)
+        assertEquals(7, result.anchorEpisodes)
+        assertEquals(2, result.pmsLeadDays)
+        assertTrue(result.hasRecentSymptomTrigger)
+        assertTrue(result.hasPredictedInterval)
+        assertTrue(result.estimatedLengthDays in 29..30, "Expected 29..30, got ${result.estimatedLengthDays}")
+        assertEquals("High", result.confidence)
     }
 
     @Test
@@ -434,5 +497,40 @@ class CycleMetricsTest {
             assertEquals(9, summary.currentDayOfSymptomCycle)
             assertEquals(21, summary.daysUntilNextExpected)
         }
+    }
+
+    @Test
+    fun testComputeDashboardSnapshotRunsSingleRustCallAndHandlesSpottingAndPrivacy() {
+        val bridge = RustBridge()
+        assertTrue(RustBridge.isLoaded, "Host librust_core.so must be loaded in JVM tests")
+        val entries = listOf(
+            entry(1, "2026-01-01", intensity = 3),
+            entry(2, "2026-01-31", intensity = 3),
+            // Isolated mid-cycle spotting must NOT block early symptom-cycle trigger
+            entry(3, "2026-02-15", intensity = 1),
+            entry(4, "2026-03-01", intensity = 0, painLevel = 5, symptoms = "Cramps")
+        )
+        val ownerSnap = computeDashboardSnapshot(
+            entries = entries,
+            birthControl = bc("Hormonal IUD (Mirena)"),
+            isPartnerView = false,
+            partnerPerms = com.bloom.sync.PartnerPermissions(),
+            today = LocalDate.parse("2026-03-01"),
+            rustBridge = bridge
+        )
+        assertTrue(ownerSnap.useSymptomCycleMode)
+        assertTrue(ownerSnap.visualState is DashboardVisualState.NonBleedingSymptomCycle)
+        assertTrue(ownerSnap.symptomSummary.hasRecentSymptomTrigger)
+
+        val partnerNoSymptoms = computeDashboardSnapshot(
+            entries = entries,
+            birthControl = bc("Hormonal IUD (Mirena)"),
+            isPartnerView = true,
+            partnerPerms = com.bloom.sync.PartnerPermissions(shareCyclePhase = true, shareSymptomsMoods = false),
+            today = LocalDate.parse("2026-03-01"),
+            rustBridge = bridge
+        )
+        assertFalse(partnerNoSymptoms.useSymptomCycleMode)
+        assertEquals(0, partnerNoSymptoms.symptomSummary.episodesTracked)
     }
 }
