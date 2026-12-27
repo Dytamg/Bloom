@@ -120,7 +120,7 @@ fun LockScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showResetConfirmDialog = false }) {
-                    Text("Cancel")
+                    Text("Cancel", color = LocalAppColors.current.textSecondary)
                 }
             }
         )
@@ -173,7 +173,7 @@ fun LockScreen(
         verticalArrangement = Arrangement.Center
     ) {
         if (isLoading) {
-            CircularProgressIndicator(color = primaryColor)
+            CircularProgressIndicator(color = LocalAppColors.current.primaryAccent)
             Spacer(modifier = Modifier.height(24.dp))
         }
 
@@ -196,7 +196,7 @@ fun LockScreen(
                 imageVector = Icons.Default.Fingerprint,
                 contentDescription = "Unlock with Biometrics",
                 modifier = Modifier.size(64.dp),
-                tint = if (isLockedOut) Color.Gray else primaryColor
+                tint = if (isLockedOut) LocalAppColors.current.textSecondary else LocalAppColors.current.primaryAccent
             )
         }
         
@@ -334,13 +334,13 @@ fun LockScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             if (key == "del") {
-                                Icon(Icons.AutoMirrored.Filled.Backspace, contentDescription = "Delete PIN digit", tint = if (isLockedOut) Color.Gray else Color.DarkGray)
+                                Icon(Icons.AutoMirrored.Filled.Backspace, contentDescription = "Delete PIN digit", tint = if (isLockedOut) LocalAppColors.current.textSecondary else Color.DarkGray)
                             } else if (key == "bio") {
-                                Icon(Icons.Default.Fingerprint, contentDescription = "Unlock with Biometrics", tint = if (isLockedOut) Color.Gray else primaryColor)
+                                Icon(Icons.Default.Fingerprint, contentDescription = "Unlock with Biometrics", tint = if (isLockedOut) LocalAppColors.current.textSecondary else LocalAppColors.current.primaryAccent)
                             } else if (key == "OK") {
-                                Text("OK", style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold), color = Color.White)
+                                Text("OK", style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold), color = LocalAppColors.current.onPrimary)
                             } else {
-                                Text(key, style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold), color = if (isLockedOut) Color.Gray else Color(0xFF3E3636))
+                                Text(key, style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold), color = if (isLockedOut) LocalAppColors.current.textSecondary else Color(0xFF3E3636))
                             }
                         }
                     }
@@ -351,7 +351,7 @@ fun LockScreen(
         Spacer(modifier = Modifier.height(24.dp))
         
         TextButton(onClick = { showResetConfirmDialog = true }) {
-            Text("Forgot PIN? Wipe and Reset", color = Color.Gray, style = MaterialTheme.typography.labelMedium)
+            Text("Forgot PIN? Wipe and Reset", color = LocalAppColors.current.textSecondary, style = MaterialTheme.typography.labelMedium)
         }
     }
 }

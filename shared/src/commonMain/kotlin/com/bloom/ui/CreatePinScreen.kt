@@ -102,7 +102,7 @@ fun CreatePinScreen(
         Text(
             "This PIN will be required each time you open the app to keep your health data private.",
             style = MaterialTheme.typography.bodyMedium,
-            color = Color.Gray,
+            color = LocalAppColors.current.textSecondary,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 24.dp)
         )
@@ -132,7 +132,7 @@ fun CreatePinScreen(
         
         if (isProcessing) {
             Spacer(modifier = Modifier.height(16.dp))
-            CircularProgressIndicator(color = primaryColor, modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+            CircularProgressIndicator(color = LocalAppColors.current.primaryAccent, modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
         } else if (errorMessage != null) {
             Spacer(modifier = Modifier.height(16.dp))
             Text(errorMessage ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -221,7 +221,7 @@ fun CreatePinScreen(
                                     key,
                                     modifier = Modifier.clearAndSetSemantics { contentDescription = if (key == "OK") "Submit" else key },
                                     style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold), 
-                                    color = if (key == "OK") Color.White else Color(0xFF3E3636)
+                                    color = if (key == "OK") LocalAppColors.current.onPrimary else Color(0xFF3E3636)
                                 )
                             }
                         }

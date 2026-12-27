@@ -2,6 +2,7 @@
 
 package com.bloom.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -398,7 +399,7 @@ fun CalendarScreen(
                     modifier = Modifier.weight(1f),
                     textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                    color = Color.Gray
+                    color = LocalAppColors.current.textSecondary
                 )
             }
         }
@@ -512,7 +513,7 @@ fun CalendarScreen(
             )
             if (selectedDate != null) {
                 TextButton(onClick = { selectedDate = null }) {
-                    Text("Clear Filter")
+                    Text("Clear Filter", color = LocalAppColors.current.primaryAccent)
                 }
             }
         }
@@ -550,7 +551,7 @@ fun CalendarScreen(
                 )
                 if (displayEntries.isEmpty() && selectedTests.isEmpty()) {
                     item {
-                        Text("No logs for this date.", color = Color.Gray, modifier = Modifier.padding(16.dp))
+                        Text("No logs for this date.", color = LocalAppColors.current.textSecondary, modifier = Modifier.padding(16.dp))
                     }
                 }
                 
@@ -574,7 +575,10 @@ fun CalendarScreen(
                             },
                             modifier = Modifier.fillMaxWidth().height(50.dp),
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.primary)
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = LocalAppColors.current.primary,
+                                contentColor = LocalAppColors.current.onPrimary
+                            )
                         ) {
                             Icon(Icons.Default.Edit, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
@@ -593,11 +597,13 @@ fun CalendarScreen(
                                     showPregnancyTestForm = true
                                 },
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                                shape = RoundedCornerShape(12.dp)
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, LocalAppColors.current.primaryAccent.copy(alpha = 0.65f))
                             ) {
                                 Text(
                                     text = AppStrings.get("log_pregnancy_test"),
-                                    color = LocalAppColors.current.primary
+                                    color = LocalAppColors.current.primaryAccent,
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                         }
@@ -647,7 +653,7 @@ fun CalendarScreen(
                 )
                 if (dayLevelSharedEntries.isEmpty() && visiblePregnancyTests.isEmpty()) {
                     item {
-                        Text("No shared logs found.", color = Color.Gray, modifier = Modifier.padding(16.dp))
+                        Text("No shared logs found.", color = LocalAppColors.current.textSecondary, modifier = Modifier.padding(16.dp))
                     }
                 }
             } else {
@@ -692,7 +698,7 @@ fun CalendarScreen(
                     item {
                         Text(
                             if (isPartner) "No shared logs found." else "No period logs found.",
-                            color = Color.Gray,
+                            color = LocalAppColors.current.textSecondary,
                             modifier = Modifier.padding(16.dp)
                         )
                     }
@@ -982,7 +988,7 @@ fun HistoryGroupItem(
                     val notesPart = if (showNotes && group.notes.isNotBlank()) group.notes else ""
                     val fullNotes = listOf(topRow, sympPart, notesPart).filter { it.isNotBlank() }.joinToString("\n")
                     if (fullNotes.isNotBlank()) {
-                        Text(fullNotes, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        Text(fullNotes, style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSecondary)
                     }
                     
                     if (hasMultipleDays) {
@@ -990,7 +996,7 @@ fun HistoryGroupItem(
                         Text(
                             if (expanded) "▴ Hide Daily Breakdown (${group.dailyEntries.size} days)" else "▾ Daily Breakdown (${group.dailyEntries.size} days)",
                             style = MaterialTheme.typography.labelMedium,
-                            color = periodColor,
+                            color = LocalAppColors.current.primaryAccent,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -999,10 +1005,10 @@ fun HistoryGroupItem(
                 if (!isPartner) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = onEdit) {
-                            Icon(Icons.Default.Edit, contentDescription = "Edit period log", tint = periodColor, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.Edit, contentDescription = "Edit period log", tint = LocalAppColors.current.primaryAccent, modifier = Modifier.size(20.dp))
                         }
                         IconButton(onClick = onDelete) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color.LightGray, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = LocalAppColors.current.textSecondary, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -1053,14 +1059,14 @@ fun HistoryGroupItem(
                                 
                                 val subDetails = listOf(intStr, painStr, relStr, sympStr).filter { it.isNotBlank() }.joinToString(" | ")
                                 if (subDetails.isNotBlank()) {
-                                    Text(subDetails, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                                    Text(subDetails, style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSecondary)
                                 } else {
-                                    Text("No extra details logged", style = MaterialTheme.typography.bodySmall, color = Color.LightGray)
+                                    Text("No extra details logged", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSecondary)
                                 }
                             }
                             if (!isPartner) {
                                 IconButton(onClick = { onEditDay(dayEntry) }, modifier = Modifier.size(48.dp)) {
-                                    Icon(Icons.Default.Edit, contentDescription = "Edit Day ${index + 1}", tint = periodColor.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit Day ${index + 1}", tint = LocalAppColors.current.primaryAccent, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -1131,7 +1137,7 @@ fun HistoryItem(entry: CycleEntry, isPartner: Boolean = false, partnerPerms: Par
                 val midRow = if (sympStr.isNotBlank()) sympStr else ""
                 val fullNotes = listOf(topRow, midRow, notesStr).filter { it.isNotBlank() }.joinToString("\n")
                 
-                Text(if (fullNotes.isBlank()) "No details" else fullNotes, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                Text(if (fullNotes.isBlank()) "No details" else fullNotes, style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSecondary)
             }
 
             if (!isPartner) {
@@ -1140,7 +1146,7 @@ fun HistoryItem(entry: CycleEntry, isPartner: Boolean = false, partnerPerms: Par
                         Icon(
                             Icons.Default.Edit, 
                             contentDescription = "Edit entry", 
-                            tint = periodColor,
+                            tint = LocalAppColors.current.primaryAccent,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1148,7 +1154,7 @@ fun HistoryItem(entry: CycleEntry, isPartner: Boolean = false, partnerPerms: Par
                         Icon(
                             Icons.Default.Delete, 
                             contentDescription = "Delete entry", 
-                            tint = Color.Gray.copy(alpha = 0.5f),
+                            tint = LocalAppColors.current.textSecondary,
                             modifier = Modifier.size(20.dp)
                         )
                     }

@@ -104,7 +104,7 @@ fun DriveMobileDataWalkthroughCard(
                     Icon(
                         imageVector = Icons.Default.CloudOff,
                         contentDescription = null,
-                        tint = appColors.primary,
+                        tint = appColors.primaryAccent,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(10.dp))
@@ -210,7 +210,7 @@ private fun WalkthroughStepRow(
             Text(
                 text = stepNumber.toString(),
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = appColors.primary
+                color = appColors.primaryAccent
             )
         }
         Spacer(Modifier.width(10.dp))

@@ -133,7 +133,7 @@ fun PartnerPermissionsScreen(
             Text(
                 "Control what data your partner can see. Changes take effect on the next sync.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.Gray,
+                color = LocalAppColors.current.textSecondary,
                 modifier = Modifier.padding(bottom = 24.dp)
             )
 
@@ -223,7 +223,7 @@ fun PartnerPermissionsScreen(
                     .padding(vertical = 8.dp),
                 shape = RoundedCornerShape(16.dp),
                 contentPadding = PaddingValues(vertical = 16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = primaryColor, contentColor = Color.White)
+                colors = ButtonDefaults.buttonColors(containerColor = primaryColor, contentColor = LocalAppColors.current.onPrimary)
             ) {
                 Text("Save Permissions", style = MaterialTheme.typography.titleMedium)
             }
@@ -252,7 +252,7 @@ private fun PersonalRecoveryBackupCard(
                 Icon(
                     imageVector = if (isLinked) Icons.Default.CheckCircle else Icons.Default.CloudUpload,
                     contentDescription = null,
-                    tint = if (isLinked) appColors.secondary else appColors.primary,
+                    tint = if (isLinked) appColors.secondaryAccent else appColors.primaryAccent,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(Modifier.width(8.dp))
@@ -266,7 +266,7 @@ private fun PersonalRecoveryBackupCard(
             Text(
                 text = AppStrings.get("recovery_backup_card_body"),
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.Gray,
+                color = appColors.textSecondary,
                 lineHeight = 16.sp
             )
             AnimatedVisibility(
@@ -277,7 +277,7 @@ private fun PersonalRecoveryBackupCard(
                 Text(
                     text = AppStrings.get("recovery_backup_ready_label"),
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = appColors.secondary,
+                    color = appColors.secondaryAccent,
                     modifier = Modifier.padding(top = 10.dp)
                 )
             }
@@ -322,13 +322,13 @@ fun PermissionItem(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = Color(0xFF3E3636))
-                Text(description, style = MaterialTheme.typography.bodySmall, color = Color.Gray, lineHeight = 16.sp)
+                Text(description, style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSecondary, lineHeight = 16.sp)
             }
             Switch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
                 enabled = enabled,
-                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LocalAppColors.current.primary)
+                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LocalAppColors.current.primaryAccent)
             )
         }
     }

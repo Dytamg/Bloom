@@ -87,7 +87,7 @@ fun RecoveryKeyWarningScreen(
         Icon(
             Icons.Default.Warning,
             contentDescription = null,
-            tint = primaryColor,
+            tint = appColors.primaryAccent,
             modifier = Modifier.size(56.dp)
         )
 
@@ -183,7 +183,7 @@ fun RecoveryKeyWarningScreen(
                     Icon(
                         Icons.Default.Key,
                         contentDescription = null,
-                        tint = primaryColor,
+                        tint = appColors.primaryAccent,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(6.dp))
@@ -356,14 +356,14 @@ private fun PersonalBackupSetupCard(
                     Icon(
                         imageVector = Icons.Default.CheckCircle,
                         contentDescription = null,
-                        tint = appColors.secondary,
+                        tint = appColors.secondaryAccent,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = AppStrings.get("recovery_backup_ready_label"),
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = appColors.secondary
+                        color = appColors.secondaryAccent
                     )
                 }
             }

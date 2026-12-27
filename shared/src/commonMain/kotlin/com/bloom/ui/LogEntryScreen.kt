@@ -81,8 +81,9 @@ fun LogEntryScreen(
     
     var showDateRangePicker by remember { mutableStateOf(false) }
     
-    val dateString = currentDate.toString()
-    val periodColor = LocalAppColors.current.primary
+    val appColors = LocalAppColors.current
+    val periodColor = appColors.primary
+    val accentColor = appColors.primaryAccent
 
     AnimatedVisibility(
         visible = showDateRangePicker,
@@ -172,7 +173,7 @@ fun LogEntryScreen(
             Text(
                 text = AppStrings.get("flow_0_desc"),
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.Gray,
+                color = appColors.textSecondary,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
@@ -232,6 +233,11 @@ fun LogEntryScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             val symptomsList = listOf("Cramps", "Headaches", "Breast Pain", "Back Pain", "Nausea")
+            val symptomChipColors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = periodColor.copy(alpha = 0.28f),
+                selectedLabelColor = accentColor,
+                selectedLeadingIconColor = accentColor
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center
@@ -247,9 +253,12 @@ fun LogEntryScreen(
                             }
                         },
                         label = { Text(symptom, style = MaterialTheme.typography.bodyMedium) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = periodColor.copy(alpha = 0.15f),
-                            selectedLabelColor = periodColor
+                        colors = symptomChipColors,
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = !isReadOnly,
+                            selected = isSelected,
+                            selectedBorderColor = accentColor,
+                            selectedBorderWidth = 1.5.dp
                         )
                     )
                 }
@@ -269,9 +278,12 @@ fun LogEntryScreen(
                             }
                         },
                         label = { Text(symptom, style = MaterialTheme.typography.bodyMedium) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = periodColor.copy(alpha = 0.15f),
-                            selectedLabelColor = periodColor
+                        colors = symptomChipColors,
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = !isReadOnly,
+                            selected = isSelected,
+                            selectedBorderColor = accentColor,
+                            selectedBorderWidth = 1.5.dp
                         )
                     )
                 }
@@ -288,8 +300,8 @@ fun LogEntryScreen(
             modifier = Modifier.fillMaxWidth().height(150.dp),
             shape = RoundedCornerShape(16.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = periodColor,
-                focusedLabelColor = periodColor
+                focusedBorderColor = accentColor,
+                focusedLabelColor = accentColor
             )
         )
         
@@ -303,7 +315,7 @@ fun LogEntryScreen(
                 },
                 modifier = Modifier.fillMaxWidth().height(56.dp),
                 shape = RoundedCornerShape(28.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = periodColor)
+                colors = ButtonDefaults.buttonColors(containerColor = periodColor, contentColor = appColors.onPrimary)
             ) {
                 Text("Save Entry", style = MaterialTheme.typography.titleMedium)
             }
@@ -314,7 +326,7 @@ fun LogEntryScreen(
             onClick = onCancel,
             modifier = Modifier.heightIn(min = 48.dp)
         ) {
-            Text(if (isReadOnly) "Close" else "Cancel", color = Color.Gray)
+            Text(if (isReadOnly) "Close" else "Cancel", color = appColors.textSecondary)
         }
     }
 }
@@ -328,13 +340,16 @@ fun IntensityButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val appColors = LocalAppColors.current
+    val onPrimaryColor = appColors.onPrimary
+    val accentColor = appColors.primaryAccent
     val backgroundColor by animateColorAsState(
         targetValue = if (isSelected) color else color.copy(alpha = 0.08f),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "IntensityBackground"
     )
     val contentColor by animateColorAsState(
-        targetValue = if (isSelected) Color.White else Color(0xFF3E3636),
+        targetValue = if (isSelected) onPrimaryColor else Color(0xFF3E3636),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "IntensityContent"
     )
@@ -408,7 +423,7 @@ fun IntensityButton(
                     if (isSelected) {
                         Modifier.border(2.dp, Color(0xFF3E3636), tileShape)
                     } else {
-                        Modifier.border(1.dp, color.copy(alpha = 0.45f), tileShape)
+                        Modifier.border(1.dp, accentColor.copy(alpha = 0.45f), tileShape)
                     }
                 ),
             contentAlignment = Alignment.Center
@@ -458,7 +473,9 @@ fun CustomDateRangePickerDialog(
 ) {
     var selStart by remember { mutableStateOf<LocalDate?>(startDate) }
     var selEnd by remember { mutableStateOf<LocalDate?>(endDate) }
-    val periodColor = LocalAppColors.current.primary
+    val appColors = LocalAppColors.current
+    val periodColor = appColors.primary
+    val accentColor = appColors.primaryAccent
 
     val coroutineScope = rememberCoroutineScope()
     val initialPage = 500
@@ -485,13 +502,13 @@ fun CustomDateRangePickerDialog(
         containerColor = LocalAppColors.current.surface,
         title = {
             Column {
-                Text("Select dates", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
+                Text("Select dates", style = MaterialTheme.typography.labelMedium, color = appColors.textSecondary)
                 Spacer(Modifier.height(4.dp))
                 val sStr = selStart?.let { "${it.month.name.take(3)} ${it.day}, ${it.year}" } ?: "Start"
                 val curEnd = selEnd
                 val curStart = selStart
                 val eStr = if (curEnd != null) "${curEnd.month.name.take(3)} ${curEnd.day}, ${curEnd.year}" else if (curStart != null) "${curStart.month.name.take(3)} ${curStart.day}, ${curStart.year}" else "End"
-                Text("$sStr - $eStr", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = periodColor)
+                Text("$sStr - $eStr", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = accentColor)
             }
         },
         text = {
@@ -508,7 +525,7 @@ fun CustomDateRangePickerDialog(
                             }
                         }
                     }) {
-                        Icon(Icons.Default.ChevronLeft, contentDescription = "Previous Month", tint = periodColor)
+                        Icon(Icons.Default.ChevronLeft, contentDescription = "Previous Month", tint = accentColor)
                     }
                     Text("$monthName $dispYear", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     IconButton(onClick = {
@@ -518,13 +535,13 @@ fun CustomDateRangePickerDialog(
                             }
                         }
                     }) {
-                        Icon(Icons.Default.ChevronRight, contentDescription = "Next Month", tint = periodColor)
+                        Icon(Icons.Default.ChevronRight, contentDescription = "Next Month", tint = accentColor)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
                     listOf("S", "M", "T", "W", "T", "F", "S").forEach {
-                        Text(it, style = MaterialTheme.typography.labelSmall, color = Color.Gray, modifier = Modifier.width(36.dp), textAlign = TextAlign.Center)
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = appColors.textSecondary, modifier = Modifier.width(36.dp), textAlign = TextAlign.Center)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -563,12 +580,12 @@ fun CustomDateRangePickerDialog(
 
                                 val bg = when {
                                     isStart || isEnd -> periodColor
-                                    isInRange -> periodColor.copy(alpha = 0.15f)
+                                    isInRange -> periodColor.copy(alpha = 0.22f)
                                     else -> Color.Transparent
                                 }
                                 val txtColor = when {
-                                    isStart || isEnd -> Color.White
-                                    isInRange -> periodColor
+                                    isStart || isEnd -> appColors.onPrimary
+                                    isInRange -> accentColor
                                     else -> Color.Unspecified
                                 }
 
@@ -607,12 +624,12 @@ fun CustomDateRangePickerDialog(
                 val e = selEnd ?: s
                 onConfirm(s, e)
             }) {
-                Text("OK", color = periodColor, fontWeight = FontWeight.Bold)
+                Text("OK", color = accentColor, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = Color.Gray)
+                Text("Cancel", color = appColors.textSecondary)
             }
         }
     )

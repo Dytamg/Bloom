@@ -101,7 +101,7 @@ fun MainDashboard(
             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                 Text("Bloom", style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold))
                 val greeting = if (isPartnerView) "Partner View" else if (userId.isNotEmpty()) "Welcome, ${userId.take(4)}" else "Good morning"
-                Text(greeting, style = MaterialTheme.typography.bodyMedium, color = Color.Gray)
+                Text(greeting, style = MaterialTheme.typography.bodyMedium, color = appColors.textSecondary)
                 if (isSyncConfigured || lastSyncWallclock > 0L) {
                     Spacer(Modifier.height(2.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -145,7 +145,7 @@ fun MainDashboard(
                     Icon(
                         imageVector = Icons.Default.Refresh,
                         contentDescription = "Refresh Data",
-                        tint = if (isRefreshing || syncManager == null) Color.LightGray else periodColor
+                        tint = if (isRefreshing || syncManager == null) Color.LightGray else appColors.primaryAccent
                     )
                 }
 
@@ -153,11 +153,11 @@ fun MainDashboard(
                     val nextTheme = if (currentThemeName == "Default") "Baby Blue" else "Default"
                     onThemeChange(nextTheme)
                 }) {
-                    Icon(Icons.Default.Palette, contentDescription = "Switch Theme", tint = periodColor)
+                    Icon(Icons.Default.Palette, contentDescription = "Switch Theme", tint = appColors.primaryAccent)
                 }
 
                 IconButton(onClick = onSettingsClick) {
-                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.Gray)
+                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = appColors.textSecondary)
                 }
             }
         }
@@ -183,15 +183,28 @@ fun MainDashboard(
                 when (targetVisual) {
                     is DashboardVisualState.Loading -> {
                         DashboardStatusCircle {
-                            CircularProgressIndicator(color = periodColor)
+                            CircularProgressIndicator(color = appColors.primaryAccent)
                         }
                     }
                     is DashboardVisualState.ActiveBleeding -> {
+                        val avgPeriodDays = cycleStats.avgPeriodDuration.toIntOrNull() ?: 5
+                        val displayPhase = if (hideFertilePhase) {
+                            resolveNonFertilePhaseLabel(
+                                currentDay = targetVisual.currentDay,
+                                totalDays = targetVisual.totalDays,
+                                avgPeriodDays = avgPeriodDays,
+                                varianceDays = varianceDays
+                            )
+                        } else {
+                            localizePhaseLabel(targetVisual.phase)
+                        }
                         CyclePhaseVisualizer(
-                            phase = localizePhaseLabel(targetVisual.phase),
+                            phase = displayPhase,
                             currentDay = targetVisual.currentDay,
                             totalDays = targetVisual.totalDays,
                             hideFertilePhase = hideFertilePhase,
+                            avgPeriodDays = avgPeriodDays,
+                            varianceDays = varianceDays,
                             animateOnMount = !hasPlayedRingSweep,
                             onInitialSweepStarted = onInitialSweepStarted
                         )
@@ -244,7 +257,7 @@ fun MainDashboard(
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Schedule, contentDescription = null, tint = periodColor, modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.Schedule, contentDescription = null, tint = appColors.primaryAccent, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = countdownMsg,
@@ -361,21 +374,11 @@ fun MainDashboard(
                     }
                 }
             }
-        } else if (visualState is DashboardVisualState.ActiveBleeding && isIrregular) {
-            Box(
-                modifier = Modifier
-                    .padding(bottom = 12.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFFFFF3E0))
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = AppStrings.get("irregular_cycle_badge"),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color(0xFF9A3412),
-                    textAlign = TextAlign.Center
-                )
-            }
+        } else if (visualState is DashboardVisualState.ActiveBleeding && (hideFertilePhase || isIrregular)) {
+            ActiveBleedingBadgesAndLegend(
+                showNonFertileLegend = hideFertilePhase,
+                showIrregularBadge = isIrregular
+            )
         } else if (!isPartnerView && visualState is DashboardVisualState.CopperIudMissedPeriod) {
             TextButton(onClick = onOpenHub, modifier = Modifier.padding(bottom = 8.dp)) {
                 Text(
@@ -390,7 +393,7 @@ fun MainDashboard(
                 Text(
                     text = AppStrings.get("iud_hub_hint"),
                     style = MaterialTheme.typography.labelMedium,
-                    color = periodColor,
+                    color = appColors.primaryAccent,
                     textAlign = TextAlign.Center
                 )
             }
@@ -427,7 +430,7 @@ fun MainDashboard(
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Row(modifier = Modifier.padding(16.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = periodColor)
+                        Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = appColors.primaryAccent)
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(reminder.type, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold), color = Color.DarkGray)
@@ -436,7 +439,7 @@ fun MainDashboard(
                                 "Once" -> " on ${reminder.nextDate ?: ""}"
                                 else -> " starting ${reminder.nextDate ?: ""}"
                             }
-                            Text("${reminder.frequency} at ${reminder.timeOfDay ?: "N/A"}$dateStr", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                            Text("${reminder.frequency} at ${reminder.timeOfDay ?: "N/A"}$dateStr", style = MaterialTheme.typography.bodySmall, color = appColors.textSecondary)
                         }
                         if (!isPartnerView) {
                             IconButton(onClick = {
@@ -445,7 +448,7 @@ fun MainDashboard(
                                     com.bloom.notifications.reminderNotificationId(reminder.type, reminder.frequency)
                                 )
                             }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete Reminder", tint = Color.Gray)
+                                Icon(Icons.Default.Delete, contentDescription = "Delete Reminder", tint = appColors.textSecondary)
                             }
                         }
                     }
@@ -460,11 +463,11 @@ fun MainDashboard(
                 onClick = onLogClick,
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = periodColor)
+                colors = ButtonDefaults.buttonColors(containerColor = periodColor, contentColor = appColors.onPrimary)
             ) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("+ Log Period / Symptoms", style = MaterialTheme.typography.titleMedium)
+                Text("Log Period / Symptoms", style = MaterialTheme.typography.titleMedium)
             }
         }
 
@@ -493,8 +496,8 @@ fun MainDashboard(
                 onClick = onPairClick,
                 modifier = Modifier.fillMaxWidth().height(56.dp),
                 shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = periodColor),
-                border = BorderStroke(1.dp, periodColor.copy(alpha = 0.3f))
+                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = appColors.primaryAccent),
+                border = BorderStroke(1.dp, appColors.primaryAccent.copy(alpha = 0.65f))
             ) {
                 Icon(Icons.Default.Add, contentDescription = null)
                 Spacer(Modifier.width(12.dp))
@@ -701,7 +704,7 @@ private fun DashboardFallbackCircleContent(targetKey: String, isPartnerView: Boo
             Text(
                 text = "Phase hidden by partner",
                 style = MaterialTheme.typography.titleMedium,
-                color = Color.Gray,
+                color = LocalAppColors.current.textSecondary,
                 textAlign = TextAlign.Center
             )
         }
@@ -709,7 +712,7 @@ private fun DashboardFallbackCircleContent(targetKey: String, isPartnerView: Boo
             Text(
                 text = if (isPartnerView) "Waiting for partner data" else "No cycle logs yet",
                 style = MaterialTheme.typography.titleMedium,
-                color = Color.Gray,
+                color = LocalAppColors.current.textSecondary,
                 textAlign = TextAlign.Center
             )
         }
@@ -729,11 +732,101 @@ private fun DashboardFallbackCircleContent(targetKey: String, isPartnerView: Boo
             Text(
                 text = if (isPartnerView) "Predictions not shared" else "Phase hidden",
                 style = MaterialTheme.typography.titleMedium,
-                color = Color.Gray,
+                color = LocalAppColors.current.textSecondary,
                 textAlign = TextAlign.Center
             )
         }
     }
+}
+
+@Composable
+private fun ActiveBleedingBadgesAndLegend(
+    showNonFertileLegend: Boolean,
+    showIrregularBadge: Boolean
+) {
+    Column(
+        modifier = Modifier.padding(bottom = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (showNonFertileLegend) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RingLegendDot(color = Color(0xFFD48C95), label = AppStrings.get("ring_legend_period"))
+                RingLegendDot(color = Color(0xFFE8A598), label = AppStrings.get("ring_legend_between"))
+                RingLegendDot(color = Color(0xFF9E6B84), label = AppStrings.get("ring_legend_expected_window"))
+            }
+        }
+        if (showIrregularBadge) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFFFFF3E0))
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = AppStrings.get("irregular_cycle_badge"),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color(0xFF9A3412),
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RingLegendDot(color: Color, label: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color(0xFF4B5563),
+            maxLines = 1
+        )
+    }
+}
+
+internal fun resolveNonFertilePhaseLabel(
+    currentDay: Int,
+    totalDays: Int,
+    avgPeriodDays: Int,
+    varianceDays: Int
+): String {
+    val segments = computeNonFertileRingSegments(totalDays, avgPeriodDays, varianceDays)
+    return when (resolveNonFertileRingStage(segments, currentDay)) {
+        NonFertileRingStage.PERIOD -> AppStrings.get("ring_legend_period")
+        NonFertileRingStage.BETWEEN_PERIODS -> AppStrings.get("ring_legend_between")
+        NonFertileRingStage.EXPECTED_WINDOW -> AppStrings.get("ring_legend_expected_window")
+    }
+}
+
+internal fun formatActiveBleedingCountdown(daysUntil: Int, varianceDays: Int): String = when {
+    daysUntil < 0 -> "Period late by ${-daysUntil} days"
+    varianceDays >= 2 && daysUntil > varianceDays -> {
+        val minDays = (daysUntil - varianceDays).coerceAtLeast(1)
+        val maxDays = daysUntil + varianceDays
+        AppStrings.get("countdown_until_range")
+            .replace("%1d", minDays.toString())
+            .replace("%2d", maxDays.toString())
+    }
+    varianceDays >= 2 -> {
+        val maxDays = (daysUntil + varianceDays).coerceAtLeast(1)
+        AppStrings.get("countdown_until_within")
+            .replace("%d", maxDays.toString())
+    }
+    else -> "$daysUntil days until next cycle"
 }
 
 private fun resolveCountdownMessage(
@@ -750,16 +843,7 @@ private fun resolveCountdownMessage(
     is DashboardVisualState.PredictionsPaused -> AppStrings.get("predictions_paused_countdown")
     is DashboardVisualState.UnloggedGap -> AppStrings.get("unlogged_gap_subtitle")
     is DashboardVisualState.ActiveBleeding -> {
-        val daysUntil = visualState.totalDays - visualState.currentDay
-        when {
-            daysUntil >= 0 && varianceDays >= 2 -> {
-                AppStrings.get("countdown_until_range")
-                    .replace("%1d", daysUntil.toString())
-                    .replace("%2d", varianceDays.toString())
-            }
-            daysUntil >= 0 -> "$daysUntil days until next cycle"
-            else -> "Period late by ${-daysUntil} days"
-        }
+        formatActiveBleedingCountdown(visualState.totalDays - visualState.currentDay, varianceDays)
     }
     is DashboardVisualState.NonBleedingSymptomCycle -> resolveSymptomCountdown(
         summary = visualState.summary,
@@ -820,7 +904,7 @@ fun OwnerStatsGrid(
                 label = firstLabel,
                 iconContent = {
                     Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(periodColor.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null, tint = periodColor, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null, tint = appColors.primaryAccent, modifier = Modifier.size(16.dp))
                     }
                 }
             )
@@ -876,10 +960,10 @@ fun OwnerStatsGrid(
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Box(modifier = Modifier.defaultMinSize(minWidth = 32.dp, minHeight = 32.dp).clip(RoundedCornerShape(8.dp)).background(fertileColor.copy(alpha = 0.1f)).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
-                                Text(cycleStats.accuracyStatus, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold), color = fertileColor)
+                                Text(cycleStats.accuracyStatus, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold), color = appColors.secondaryAccent)
                             }
                             Box(modifier = Modifier.clip(CircleShape).background(fertileColor.copy(alpha = 0.1f)).padding(horizontal = 6.dp, vertical = 2.dp)) {
-                                Text(cycleStats.accuracyPercent, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold), color = fertileColor)
+                                Text(cycleStats.accuracyPercent, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold), color = appColors.secondaryAccent)
                             }
                         }
                         Spacer(Modifier.weight(1f))
@@ -889,7 +973,7 @@ fun OwnerStatsGrid(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text("Prediction Accuracy", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        Text("Prediction Accuracy", style = MaterialTheme.typography.bodySmall, color = appColors.textSecondary)
                     }
                 }
             }
@@ -925,7 +1009,7 @@ fun PartnerStatsGrid(
                 label = firstLabel,
                 iconContent = {
                     Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(periodColor.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null, tint = periodColor, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null, tint = appColors.primaryAccent, modifier = Modifier.size(16.dp))
                     }
                 }
             )
@@ -988,8 +1072,8 @@ fun PartnerStatsGrid(
                 border = BorderStroke(1.dp, Color.LightGray.copy(alpha = 0.5f))
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(primaryVariant.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.HealthAndSafety, contentDescription = null, tint = primaryVariant, modifier = Modifier.size(16.dp))
+                    Box(modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(primaryVariant.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.HealthAndSafety, contentDescription = null, tint = appColors.primaryAccent, modifier = Modifier.size(16.dp))
                     }
                     Spacer(Modifier.weight(1f))
                     Text(
@@ -1001,7 +1085,7 @@ fun PartnerStatsGrid(
                     Text(
                         text = bcSubtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.Gray,
+                        color = appColors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1036,7 +1120,7 @@ private fun StatMetricCard(
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.Gray,
+                color = LocalAppColors.current.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1064,7 +1148,7 @@ private fun DashboardStatusCircleContent(
         Text(
             text = subtitle,
             style = MaterialTheme.typography.bodySmall,
-            color = Color.Gray,
+            color = LocalAppColors.current.textSecondary,
             textAlign = TextAlign.Center
         )
     }

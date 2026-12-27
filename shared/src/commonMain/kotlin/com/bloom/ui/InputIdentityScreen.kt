@@ -119,7 +119,7 @@ fun InputIdentityScreen(
             Icon(
                 Icons.Default.Fingerprint,
                 contentDescription = null,
-                tint = primaryColor,
+                tint = appColors.primaryAccent,
                 modifier = Modifier.size(56.dp)
             )
 

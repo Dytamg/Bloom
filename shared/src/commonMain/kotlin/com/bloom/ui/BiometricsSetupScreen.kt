@@ -53,7 +53,7 @@ fun BiometricsSetupScreen(
                 .background(primaryColor.copy(alpha = 0.1f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.Fingerprint, contentDescription = null, tint = primaryColor, modifier = Modifier.size(60.dp))
+            Icon(Icons.Default.Fingerprint, contentDescription = null, tint = LocalAppColors.current.primaryAccent, modifier = Modifier.size(60.dp))
         }
 
         Spacer(Modifier.height(32.dp))
@@ -69,7 +69,7 @@ fun BiometricsSetupScreen(
         Text(
             "Use your fingerprint or face to quickly and securely unlock Bloom without entering your PIN every time.",
             style = MaterialTheme.typography.bodyLarge,
-            color = Color.Gray,
+            color = LocalAppColors.current.textSecondary,
             textAlign = TextAlign.Center
         )
 
@@ -79,7 +79,7 @@ fun BiometricsSetupScreen(
             onClick = { showBiometricPrompt++ },
             modifier = Modifier.fillMaxWidth().height(56.dp),
             shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = primaryColor)
+            colors = ButtonDefaults.buttonColors(containerColor = primaryColor, contentColor = LocalAppColors.current.onPrimary)
         ) {
             Text("Enable Biometrics", style = MaterialTheme.typography.titleMedium)
         }
@@ -90,7 +90,7 @@ fun BiometricsSetupScreen(
             onClick = onSkip,
             modifier = Modifier.fillMaxWidth().height(56.dp)
         ) {
-            Text("Skip for now", color = Color.Gray, style = MaterialTheme.typography.titleMedium)
+            Text("Skip for now", color = LocalAppColors.current.textSecondary, style = MaterialTheme.typography.titleMedium)
         }
 
         Spacer(Modifier.height(32.dp))

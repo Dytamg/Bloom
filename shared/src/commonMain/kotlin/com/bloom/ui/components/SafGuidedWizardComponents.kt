@@ -86,7 +86,7 @@ fun SafWizardProgressHeader(
         Text(
             text = stepLabel,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = appColors.primary
+            color = appColors.primaryAccent
         )
         Spacer(Modifier.height(4.dp))
         Text(
@@ -174,7 +174,7 @@ fun SafPickerNavigationTipBanner(
             Icon(
                 imageVector = Icons.Default.Info,
                 contentDescription = null,
-                tint = appColors.primary,
+                tint = appColors.primaryAccent,
                 modifier = Modifier.size(18.dp).padding(top = 2.dp)
             )
             Spacer(Modifier.width(10.dp))
@@ -460,7 +460,7 @@ fun SafSharingStoppedCard(
                 Icon(
                     imageVector = Icons.Default.CheckCircle,
                     contentDescription = null,
-                    tint = appColors.secondary,
+                    tint = appColors.secondaryAccent,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(Modifier.width(8.dp))
@@ -507,7 +507,7 @@ fun SafSharingStoppedCard(
             ) {
                 Text(
                     text = AppStrings.get("stop_sharing_dismiss_btn"),
-                    color = appColors.primary,
+                    color = appColors.primaryAccent,
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

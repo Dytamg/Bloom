@@ -97,6 +97,51 @@ fun computeCycleRingLayout(
     )
 }
 
+enum class NonFertileRingStage {
+    PERIOD,
+    BETWEEN_PERIODS,
+    EXPECTED_WINDOW
+}
+
+data class NonFertileRingSegment(
+    val stage: NonFertileRingStage,
+    val startDay: Float,
+    val endDay: Float
+)
+
+/**
+ * Splits a non-fertile cycle (hormonal contraception or high-variance irregular cycles)
+ * into three honest, data-only stages without fabricating fertile or ovulation phases.
+ */
+fun computeNonFertileRingSegments(
+    totalDays: Int,
+    avgPeriodDays: Int,
+    varianceDays: Int
+): List<NonFertileRingSegment> {
+    val safeTotal = maxOf(21, totalDays)
+    val periodEnd = (if (avgPeriodDays > 0) avgPeriodDays else 5).coerceIn(2, minOf(8, safeTotal - 4))
+    val windowDays = (if (varianceDays >= 2) varianceDays else 5).coerceIn(4, minOf(10, safeTotal - periodEnd - 2))
+    val windowStart = safeTotal - windowDays
+    return listOf(
+        NonFertileRingSegment(NonFertileRingStage.PERIOD, 0f, periodEnd.toFloat()),
+        NonFertileRingSegment(NonFertileRingStage.BETWEEN_PERIODS, periodEnd.toFloat(), windowStart.toFloat()),
+        NonFertileRingSegment(NonFertileRingStage.EXPECTED_WINDOW, windowStart.toFloat(), safeTotal.toFloat())
+    )
+}
+
+/**
+ * Resolves the active non-fertile ring stage for [currentDay] so the center
+ * label, ring dot color, and legend stay synchronized.
+ */
+fun resolveNonFertileRingStage(
+    segments: List<NonFertileRingSegment>,
+    currentDay: Int
+): NonFertileRingStage {
+    return segments.firstOrNull { currentDay.toFloat() in it.startDay..it.endDay }?.stage
+        ?: segments.lastOrNull()?.stage
+        ?: NonFertileRingStage.EXPECTED_WINDOW
+}
+
 @Composable
 fun CyclePhaseVisualizer(
     phase: String,
@@ -106,6 +151,8 @@ fun CyclePhaseVisualizer(
     symptomEpisodeDays: Int = 0,
     pmsLeadDays: Int = 0,
     hideFertilePhase: Boolean = false,
+    avgPeriodDays: Int = 5,
+    varianceDays: Int = 0,
     subtitleOverride: String? = null,
     showProgressArc: Boolean = true,
     animateOnMount: Boolean = true,
@@ -157,6 +204,7 @@ fun CyclePhaseVisualizer(
     val follicularColor = Color(0xFFE8A598)
     val fertileColor = Color(0xFF88BC8F)
     val lutealColor = Color(0xFFB5838D)
+    val expectedWindowColor = Color(0xFF9E6B84)
     val symptomColor = Color(0xFF9B7EBD)
     val symptomWindowColor = Color(0xFF7D5BA6)
     val quietDaysColor = Color(0xFFC8B9DC)
@@ -184,7 +232,7 @@ fun CyclePhaseVisualizer(
         val activeColor: Color,
         val startDay: Float,
         val endDay: Float,
-        val trackAlpha: Float = 0.25f
+        val trackAlpha: Float = 0.32f
     )
 
     val symptomStageSegments = remember(isSymptomCycleMode, showProgressArc, totalDays, symptomEpisodeDays, pmsLeadDays) {
@@ -195,7 +243,15 @@ fun CyclePhaseVisualizer(
         }
     }
 
-    val segments = remember(isSymptomCycleMode, hideFertilePhase, symptomStageSegments, safeTotal, ovulationDay, menstrualEnd, fertileStart, fertileEnd) {
+    val nonFertileStageSegments = remember(isSymptomCycleMode, hideFertilePhase, safeTotal, avgPeriodDays, varianceDays) {
+        if (!isSymptomCycleMode && hideFertilePhase) {
+            computeNonFertileRingSegments(safeTotal.toInt(), avgPeriodDays, varianceDays)
+        } else {
+            emptyList()
+        }
+    }
+
+    val segments = remember(isSymptomCycleMode, hideFertilePhase, symptomStageSegments, nonFertileStageSegments, safeTotal, ovulationDay, menstrualEnd, fertileStart, fertileEnd) {
         if (isSymptomCycleMode) {
             symptomStageSegments.map { seg ->
                 when (seg.stage) {
@@ -208,10 +264,16 @@ fun CyclePhaseVisualizer(
                 }
             }
         } else if (hideFertilePhase) {
-            listOf(
-                PhaseSegment(menstrualColor, menstrualColor, 0f, menstrualEnd),
-                PhaseSegment(lutealColor, lutealColor, menstrualEnd, safeTotal)
-            )
+            nonFertileStageSegments.map { seg ->
+                when (seg.stage) {
+                    NonFertileRingStage.PERIOD ->
+                        PhaseSegment(menstrualColor, menstrualColor, seg.startDay, seg.endDay, trackAlpha = 0.36f)
+                    NonFertileRingStage.BETWEEN_PERIODS ->
+                        PhaseSegment(follicularColor, follicularColor, seg.startDay, seg.endDay, trackAlpha = 0.38f)
+                    NonFertileRingStage.EXPECTED_WINDOW ->
+                        PhaseSegment(expectedWindowColor, expectedWindowColor, seg.startDay, seg.endDay, trackAlpha = 0.44f)
+                }
+            }
         } else {
             listOf(
                 PhaseSegment(menstrualColor, menstrualColor, 0f, menstrualEnd),
@@ -235,10 +297,11 @@ fun CyclePhaseVisualizer(
         }
         dotColor to symptomTextColor
     } else if (hideFertilePhase) {
-        when {
-            phase.contains("Menstrual", ignoreCase = true) || phase.contains("Period", ignoreCase = true) -> menstrualColor to menstrualTextColor
-            currentDay in 1..menstrualEnd.toInt() -> menstrualColor to menstrualTextColor
-            else -> lutealColor to lutealTextColor
+        val currentStage = resolveNonFertileRingStage(nonFertileStageSegments, currentDay)
+        when (currentStage) {
+            NonFertileRingStage.PERIOD -> menstrualColor to menstrualTextColor
+            NonFertileRingStage.BETWEEN_PERIODS -> follicularColor to follicularTextColor
+            else -> expectedWindowColor to lutealTextColor
         }
     } else {
         when {

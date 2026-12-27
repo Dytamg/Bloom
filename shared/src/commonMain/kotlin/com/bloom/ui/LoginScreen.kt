@@ -75,7 +75,7 @@ fun LoginScreen(
         Text(
             "Zero-Knowledge Health Tracking",
             style = MaterialTheme.typography.bodyMedium,
-            color = Color.Gray
+            color = appColors.textSecondary
         )
 
         Spacer(Modifier.height(48.dp))
@@ -91,7 +91,7 @@ fun LoginScreen(
                 modifier = Modifier.padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text("SECURE IDENTITY GENERATED", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                Text("SECURE IDENTITY GENERATED", style = MaterialTheme.typography.labelSmall, color = appColors.textSecondary)
                 Spacer(Modifier.height(12.dp))
                 
                 Box(
@@ -111,7 +111,7 @@ fun LoginScreen(
                 Text(
                     "This is your unique anonymous identifier. Like a crypto wallet address, it represents you without revealing your personal information.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.Gray,
+                    color = appColors.textSecondary,
                     textAlign = TextAlign.Center,
                     lineHeight = 18.sp
                 )
@@ -126,12 +126,12 @@ fun LoginScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(primaryColor.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.Shield, contentDescription = null, tint = primaryColor, modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.Shield, contentDescription = null, tint = appColors.primaryAccent, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column {
                 Text("Zero Knowledge", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
-                Text("No email or phone required", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                Text("No email or phone required", style = MaterialTheme.typography.bodySmall, color = appColors.textSecondary)
             }
         }
 
@@ -142,12 +142,12 @@ fun LoginScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(fertileColor.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.Lock, contentDescription = null, tint = fertileColor, modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.Lock, contentDescription = null, tint = appColors.secondaryAccent, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column {
                 Text("End-to-End Encrypted", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
-                Text("Your data stays on your device", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                Text("Your data stays on your device", style = MaterialTheme.typography.bodySmall, color = appColors.textSecondary)
             }
         }
 
@@ -158,7 +158,7 @@ fun LoginScreen(
             onClick = { onLogin(userId) },
             modifier = Modifier.fillMaxWidth().height(56.dp),
             shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = primaryColor)
+            colors = ButtonDefaults.buttonColors(containerColor = primaryColor, contentColor = appColors.onPrimary)
         ) {
             Text("Continue as ${userId.take(4)}...", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.width(8.dp))
@@ -169,18 +169,18 @@ fun LoginScreen(
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
             TextButton(onClick = onRestore) {
-                Text("Restore Account", color = primaryColor, style = MaterialTheme.typography.bodyMedium)
+                Text("Restore Account", color = appColors.primaryAccent, style = MaterialTheme.typography.bodyMedium)
             }
             Text("|", modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp), color = Color.LightGray)
             TextButton(onClick = onPartnerConnect) {
-                Text("Connect Partner", color = fertileColor, style = MaterialTheme.typography.bodyMedium)
+                Text("Connect Partner", color = appColors.secondaryAccent, style = MaterialTheme.typography.bodyMedium)
             }
         }
 
         Text(
             "By continuing, you acknowledge that Bloom is for educational purposes only and does not provide medical advice.",
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-            color = Color.Gray,
+            color = appColors.textSecondary,
             textAlign = TextAlign.Center,
             lineHeight = 14.sp
         )

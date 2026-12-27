@@ -89,7 +89,7 @@ private fun pregnancyTestResultDisplay(
     return when (normalizeCanonicalResult(rawResult)) {
         "Positive" -> strings.get("pregnancy_result_positive") to Color(0xFFD32F2F)
         "Negative" -> strings.get("pregnancy_result_negative") to Color(0xFF388E3C)
-        else -> strings.get("pregnancy_result_invalid") to Color.Gray
+        else -> strings.get("pregnancy_result_invalid") to Color(0xFF5C5C5C)
     }
 }
 
@@ -106,7 +106,8 @@ fun PregnancyTestItemCard(
     modifier: Modifier = Modifier
 ) {
     val (resultLabel, resultColor) = pregnancyTestResultDisplay(test.result, strings)
-    val primaryColor = LocalAppColors.current.primary
+    val appColors = LocalAppColors.current
+    val accentColor = appColors.primaryAccent
     val cardModifier = modifier
         .fillMaxWidth()
         .clip(RoundedCornerShape(12.dp))
@@ -155,7 +156,7 @@ fun PregnancyTestItemCard(
                     Icon(
                         imageVector = Icons.Default.Edit,
                         contentDescription = strings.get("edit_pregnancy_test_title"),
-                        tint = primaryColor,
+                        tint = accentColor,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -166,7 +167,7 @@ fun PregnancyTestItemCard(
                     Icon(
                         imageVector = Icons.Default.Delete,
                         contentDescription = strings.get("delete"),
-                        tint = Color.Gray,
+                        tint = appColors.textSecondary,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -187,13 +188,14 @@ fun PregnancyTestFormDialog(
     onDismiss: () -> Unit,
     onSave: (String, String) -> Unit
 ) {
-    val primaryColor = LocalAppColors.current.primary
+    val appColors = LocalAppColors.current
+    val accentColor = appColors.primaryAccent
     var selectedDate by remember(initialDate) { mutableStateOf(initialDate) }
     var selectedResult by remember(initialResult) { mutableStateOf(normalizeCanonicalResult(initialResult)) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = LocalAppColors.current.surface,
+        containerColor = appColors.surface,
         title = {
             Text(
                 text = strings.get(
@@ -215,13 +217,13 @@ fun PregnancyTestFormDialog(
                         Icon(
                             imageVector = Icons.Default.ChevronLeft,
                             contentDescription = "Previous day",
-                            tint = primaryColor
+                            tint = accentColor
                         )
                     }
                     Text(
                         text = formatDateByRegion(selectedDate.toString()),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = primaryColor
+                        color = accentColor
                     )
                     IconButton(
                         onClick = { selectedDate = selectedDate.plus(1, DateTimeUnit.DAY) },
@@ -230,7 +232,7 @@ fun PregnancyTestFormDialog(
                         Icon(
                             imageVector = Icons.Default.ChevronRight,
                             contentDescription = "Next day",
-                            tint = primaryColor
+                            tint = accentColor
                         )
                     }
                 }
@@ -250,7 +252,7 @@ fun PregnancyTestFormDialog(
                         RadioButton(
                             selected = selectedResult == canonical,
                             onClick = { selectedResult = canonical },
-                            colors = RadioButtonDefaults.colors(selectedColor = primaryColor)
+                            colors = RadioButtonDefaults.colors(selectedColor = accentColor)
                         )
                         Text(label, modifier = Modifier.padding(start = 8.dp))
                     }
@@ -262,7 +264,7 @@ fun PregnancyTestFormDialog(
                 onClick = { onSave(selectedDate.toString(), selectedResult) },
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text(strings.get("save"), color = primaryColor)
+                Text(strings.get("save"), color = accentColor)
             }
         },
         dismissButton = {
@@ -270,7 +272,7 @@ fun PregnancyTestFormDialog(
                 onClick = onDismiss,
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text(strings.get("cancel"))
+                Text(strings.get("cancel"), color = LocalAppColors.current.textSecondary)
             }
         }
     )
@@ -309,7 +311,7 @@ fun PregnancyTestDeleteConfirmDialog(
                 onClick = onDismiss,
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text(strings.get("cancel"))
+                Text(strings.get("cancel"), color = LocalAppColors.current.textSecondary)
             }
         }
     )

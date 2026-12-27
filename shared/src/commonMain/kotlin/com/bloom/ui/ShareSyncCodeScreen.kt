@@ -306,7 +306,7 @@ fun ShareSyncCodeScreen(
                         onClick = onOpenPermissions,
                         modifier = Modifier.size(48.dp)
                     ) {
-                        Icon(Icons.Default.Settings, contentDescription = null, tint = primaryColor)
+                        Icon(Icons.Default.Settings, contentDescription = null, tint = appColors.primaryAccent)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
@@ -428,7 +428,7 @@ fun ShareSyncCodeScreen(
                     )
                 }
                 isGenerating && errorMessage == null -> {
-                    CircularProgressIndicator(color = primaryColor, modifier = Modifier.padding(32.dp))
+                    CircularProgressIndicator(color = appColors.primaryAccent, modifier = Modifier.padding(32.dp))
                     Text(
                         text = AppStrings.get("saf_encrypting_writing"),
                         color = appColors.textSecondary,
@@ -708,14 +708,14 @@ private fun SafOwnerStep1PickFile(
                         Icon(
                             imageVector = Icons.Default.CheckCircle,
                             contentDescription = null,
-                            tint = appColors.secondary,
+                            tint = appColors.secondaryAccent,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = AppStrings.get("saf_drive_verified_badge"),
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = appColors.secondary
+                            color = appColors.secondaryAccent
                         )
                     }
                     Spacer(Modifier.height(12.dp))
@@ -895,7 +895,7 @@ private fun SafOwnerStep3ShareViewer(
                     Text(
                         text = AppStrings.get("saf_email_copied_toast"),
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                        color = appColors.secondary
+                        color = appColors.secondaryAccent
                     )
                 }
             }
@@ -939,14 +939,14 @@ private fun SafOwnerStep4GenerateCode(
                     Icon(
                         imageVector = Icons.Default.CheckCircle,
                         contentDescription = null,
-                        tint = appColors.secondary,
+                        tint = appColors.secondaryAccent,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = AppStrings.get("saf_drive_verified_badge"),
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = appColors.secondary
+                        color = appColors.secondaryAccent
                     )
                 }
                 Spacer(Modifier.height(10.dp))
@@ -994,7 +994,7 @@ private fun SafOwnerStep4GenerateCode(
             ) {
                 Text(
                     AppStrings.get("saf_review_setup_steps_btn"),
-                    color = appColors.primary,
+                    color = appColors.primaryAccent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

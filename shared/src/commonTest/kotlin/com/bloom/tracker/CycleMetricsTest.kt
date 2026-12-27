@@ -660,4 +660,91 @@ class CycleMetricsTest {
         assertTrue(pcosSnap.bleedingAnalysis.isIrregular)
         assertEquals(0, pcosSnap.bleedingAnalysis.varianceDays)
     }
+
+    @Test
+    fun testComputeNonFertileRingSegmentsCoversFullCycleWithoutFertilePhase() {
+        val irregular = com.bloom.ui.computeNonFertileRingSegments(totalDays = 44, avgPeriodDays = 4, varianceDays = 7)
+        assertEquals(3, irregular.size)
+        assertEquals(com.bloom.ui.NonFertileRingStage.PERIOD, irregular[0].stage)
+        assertEquals(0f, irregular[0].startDay)
+        assertEquals(4f, irregular[0].endDay)
+        assertEquals(com.bloom.ui.NonFertileRingStage.BETWEEN_PERIODS, irregular[1].stage)
+        assertEquals(4f, irregular[1].startDay)
+        assertEquals(37f, irregular[1].endDay)
+        assertEquals(com.bloom.ui.NonFertileRingStage.EXPECTED_WINDOW, irregular[2].stage)
+        assertEquals(37f, irregular[2].startDay)
+        assertEquals(44f, irregular[2].endDay)
+
+        val defaults = com.bloom.ui.computeNonFertileRingSegments(totalDays = 28, avgPeriodDays = 0, varianceDays = 0)
+        assertEquals(3, defaults.size)
+        assertEquals(0f, defaults[0].startDay)
+        assertEquals(5f, defaults[0].endDay)
+        assertEquals(23f, defaults[1].endDay)
+        assertEquals(23f, defaults[2].startDay)
+        assertEquals(28f, defaults[2].endDay)
+    }
+
+    @Test
+    fun testFormatActiveBleedingCountdownProducesFriendlyRanges() {
+        assertEquals(
+            "Next cycle in 32–46 days",
+            com.bloom.ui.formatActiveBleedingCountdown(daysUntil = 39, varianceDays = 7)
+        )
+        assertEquals(
+            "Next cycle in 6–14 days",
+            com.bloom.ui.formatActiveBleedingCountdown(daysUntil = 10, varianceDays = 4)
+        )
+        assertEquals(
+            "Next cycle expected within 11 days",
+            com.bloom.ui.formatActiveBleedingCountdown(daysUntil = 4, varianceDays = 7)
+        )
+        assertEquals(
+            "14 days until next cycle",
+            com.bloom.ui.formatActiveBleedingCountdown(daysUntil = 14, varianceDays = 0)
+        )
+        assertEquals(
+            "Period late by 3 days",
+            com.bloom.ui.formatActiveBleedingCountdown(daysUntil = -3, varianceDays = 7)
+        )
+    }
+
+    @Test
+    fun testResolveNonFertilePhaseLabelMatchesActiveSegment() {
+        assertEquals(
+            "Period",
+            com.bloom.ui.resolveNonFertilePhaseLabel(
+                currentDay = 3,
+                totalDays = 33,
+                avgPeriodDays = 5,
+                varianceDays = 7
+            )
+        )
+        assertEquals(
+            "Non-bleeding",
+            com.bloom.ui.resolveNonFertilePhaseLabel(
+                currentDay = 14,
+                totalDays = 33,
+                avgPeriodDays = 5,
+                varianceDays = 7
+            )
+        )
+        assertEquals(
+            "Expected window",
+            com.bloom.ui.resolveNonFertilePhaseLabel(
+                currentDay = 29,
+                totalDays = 33,
+                avgPeriodDays = 5,
+                varianceDays = 7
+            )
+        )
+        assertEquals(
+            "Expected window",
+            com.bloom.ui.resolveNonFertilePhaseLabel(
+                currentDay = 36,
+                totalDays = 33,
+                avgPeriodDays = 5,
+                varianceDays = 7
+            )
+        )
+    }
 }

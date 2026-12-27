@@ -183,7 +183,7 @@ fun ConnectPartnerScreen(
                 Icon(
                     if (stage > 1) Icons.Default.FolderOpen else Icons.Default.GroupAdd,
                     contentDescription = null,
-                    tint = primaryColor,
+                    tint = appColors.primaryAccent,
                     modifier = Modifier.size(64.dp)
                 )
 

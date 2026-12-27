@@ -91,18 +91,20 @@ fun HealthHubScreen(
     }
     val safeSelectedTab = if (tabs.isEmpty()) 0 else selectedTab.coerceIn(0, tabs.lastIndex)
     
-    val primaryColor = LocalAppColors.current.primary
+    val appColors = LocalAppColors.current
+    val primaryColor = appColors.primary
+    val accentColor = appColors.primaryAccent
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (tabs.isNotEmpty()) {
             PrimaryTabRow(
                 selectedTabIndex = safeSelectedTab,
                 containerColor = Color.White,
-                contentColor = primaryColor,
+                contentColor = accentColor,
                 indicator = {
                     TabRowDefaults.SecondaryIndicator(
                         Modifier.tabIndicatorOffset(safeSelectedTab),
-                        color = primaryColor
+                        color = accentColor
                     )
                 }
             ) {
@@ -111,8 +113,8 @@ fun HealthHubScreen(
                         selected = safeSelectedTab == index,
                         onClick = { selectedTab = index },
                         text = { Text(title, fontWeight = FontWeight.Bold) },
-                        selectedContentColor = primaryColor,
-                        unselectedContentColor = Color.Gray
+                        selectedContentColor = accentColor,
+                        unselectedContentColor = appColors.textSecondary
                     )
                 }
             }
@@ -122,7 +124,7 @@ fun HealthHubScreen(
             if (tabs.isEmpty()) {
                 Text(
                     text = "No health data has been shared by the owner.",
-                    color = Color.Gray,
+                    color = appColors.textSecondary,
                     modifier = Modifier.align(Alignment.Center)
                 )
             } else {
@@ -207,6 +209,8 @@ fun BirthControlTab(
     var showMethodSelector by remember { mutableStateOf(false) }
     var quizResult by remember { mutableStateOf<String?>(null) }
     
+    val appColors = LocalAppColors.current
+    val accentColor = appColors.primaryAccent
     val backgroundColor = MaterialTheme.colorScheme.background
     val birthControlRecord by remember(queries) {
         queries.getBirthControl().asFlow().mapToOneOrNull(Dispatchers.IO)
@@ -235,24 +239,24 @@ fun BirthControlTab(
                 ) {
                     Column(modifier = Modifier.padding(20.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Verified, contentDescription = null, tint = primaryColor)
+                            Icon(Icons.Default.Verified, contentDescription = null, tint = accentColor)
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 if (isPartner) "Partner's Active Method" else "Your Active Method",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = primaryColor
+                                color = accentColor
                             )
                         }
                         Text(effectiveMethod, style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold))
                         if (activeReminderTime != null && showReminders) {
                             Spacer(Modifier.height(8.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Schedule, contentDescription = null, tint = primaryColor, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Schedule, contentDescription = null, tint = accentColor, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = "Reminder: $activeReminderTime",
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = primaryColor
+                                    color = accentColor
                                 )
                             }
                         }
@@ -308,24 +312,24 @@ fun BirthControlTab(
                 ) {
                     Column(modifier = Modifier.padding(20.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Info, contentDescription = null, tint = Color.Gray)
+                            Icon(Icons.Outlined.Info, contentDescription = null, tint = appColors.textSecondary)
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 "Partner's Birth Control",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = Color.Gray
+                                color = appColors.textSecondary
                             )
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
                             "None",
                             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                            color = LocalAppColors.current.textPrimary
+                            color = appColors.textPrimary
                         )
                         Text(
                             "No active birth control method logged.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.Gray
+                            color = appColors.textSecondary
                         )
                     }
                 }
@@ -339,7 +343,7 @@ fun BirthControlTab(
             ) {
                 Row(modifier = Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(modifier = Modifier.size(56.dp).clip(CircleShape).background(primaryColor.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Outlined.Info, contentDescription = null, tint = primaryColor)
+                        Icon(Icons.Outlined.Info, contentDescription = null, tint = accentColor)
                     }
                     Spacer(Modifier.width(16.dp))
                     Column {
@@ -375,7 +379,7 @@ fun BirthControlTab(
                         Text(
                             if (isPartner) "Synced Reminders" else "Saved Reminders",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = primaryColor
+                            color = accentColor
                         )
                         Spacer(Modifier.height(8.dp))
                         savedBcReminders.forEach { reminder ->
@@ -388,11 +392,11 @@ fun BirthControlTab(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = primaryColor, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(reminder.type, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
-                                    Text("${reminder.frequency} at ${reminder.timeOfDay ?: "N/A"}$dateStr", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                                    Text("${reminder.frequency} at ${reminder.timeOfDay ?: "N/A"}$dateStr", style = MaterialTheme.typography.bodySmall, color = appColors.textSecondary)
                                 }
                                 if (!isPartner) {
                                     IconButton(onClick = {
@@ -401,7 +405,7 @@ fun BirthControlTab(
                                             reminderNotificationId(reminder.type, reminder.frequency)
                                         )
                                     }) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Delete Reminder", tint = Color.Gray)
+                                        Icon(Icons.Default.Delete, contentDescription = "Delete Reminder", tint = appColors.textSecondary)
                                     }
                                 }
                             }
@@ -417,8 +421,8 @@ fun BirthControlTab(
                         onClick = { showQuiz = true },
                         modifier = Modifier.weight(1f).height(64.dp),
                         shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = if (currentMethod != null) Color.White else primaryColor, contentColor = if (currentMethod != null) primaryColor else Color.White),
-                        border = if (currentMethod != null) BorderStroke(1.dp, primaryColor) else null
+                        colors = ButtonDefaults.buttonColors(containerColor = if (currentMethod != null) Color.White else primaryColor, contentColor = if (currentMethod != null) accentColor else appColors.onPrimary),
+                        border = if (currentMethod != null) BorderStroke(1.dp, accentColor) else null
                     ) {
                         Text("Take Quiz", style = MaterialTheme.typography.titleMedium)
                     }
@@ -427,7 +431,7 @@ fun BirthControlTab(
                         onClick = { showMethodSelector = true },
                         modifier = Modifier.weight(1f).height(64.dp),
                         shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = primaryColor, contentColor = Color.White)
+                        colors = ButtonDefaults.buttonColors(containerColor = primaryColor, contentColor = appColors.onPrimary)
                     ) {
                         Text(if (currentMethod != null) "Update Method" else "Set Method", style = MaterialTheme.typography.titleMedium)
                     }
@@ -441,7 +445,7 @@ fun BirthControlTab(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)
                 ) {
                     Column(modifier = Modifier.padding(20.dp)) {
-                        Text("Quiz Recommendation", style = MaterialTheme.typography.titleMedium, color = primaryColor)
+                        Text("Quiz Recommendation", style = MaterialTheme.typography.titleMedium, color = accentColor)
                         Spacer(Modifier.height(8.dp))
                         Text("Based on your answers, we recommend exploring: $quizResult", style = MaterialTheme.typography.bodyLarge)
                     }
@@ -468,7 +472,7 @@ fun BirthControlTab(
                                 Spacer(Modifier.width(12.dp))
                                 Column {
                                     Text(option.name, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold))
-                                    Text(option.type, style = MaterialTheme.typography.bodyMedium, color = Color.Gray)
+                                    Text(option.type, style = MaterialTheme.typography.bodyMedium, color = appColors.textSecondary)
                                 }
                             }
                             val isExpanded = expandedCard == option.id
@@ -480,7 +484,7 @@ fun BirthControlTab(
                             Icon(
                                 Icons.Default.ChevronRight,
                                 contentDescription = null,
-                                tint = Color.Gray,
+                                tint = appColors.textSecondary,
                                 modifier = Modifier.size(28.dp).graphicsLayer { rotationZ = chevronRotation }
                             )
                         }
@@ -591,7 +595,7 @@ fun BirthControlTab(
                             onClick = { showMethodSelector = false },
                             modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)
                         ) {
-                            Text("Cancel", color = primaryColor)
+                            Text("Cancel", color = accentColor)
                         }
                     }
                 }
@@ -602,13 +606,14 @@ fun BirthControlTab(
 
 @Composable
 fun InfoChip(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String) {
+    val textColor = LocalAppColors.current.textSecondary
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(LocalAppColors.current.secondary.copy(alpha = 0.15f)).padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.Gray)
+        Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp), tint = textColor)
         Spacer(Modifier.width(4.dp))
-        Text(text, style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+        Text(text, style = MaterialTheme.typography.labelSmall, color = textColor)
     }
 }
 
@@ -738,13 +743,15 @@ fun QuizOverlay(
                             }
                         } else {
                             // Results Screen
+                            val quizAppColors = LocalAppColors.current
+                            val quizAccent = quizAppColors.primaryAccent
                             Box(modifier = Modifier.size(64.dp).clip(CircleShape).background(primaryColor.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.MedicalServices, contentDescription = null, tint = primaryColor, modifier = Modifier.size(32.dp))
+                                Icon(Icons.Default.MedicalServices, contentDescription = null, tint = quizAccent, modifier = Modifier.size(32.dp))
                             }
                             Spacer(Modifier.height(16.dp))
                             Text("Your Clinical Triage Results", style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold))
                             Spacer(Modifier.height(8.dp))
-                            Text("Based on your physiological profile and preferences.", style = MaterialTheme.typography.bodyMedium, color = Color.Gray, textAlign = TextAlign.Center)
+                            Text("Based on your physiological profile and preferences.", style = MaterialTheme.typography.bodyMedium, color = quizAppColors.textSecondary, textAlign = TextAlign.Center)
                             Spacer(Modifier.height(24.dp))
                             
                             // Medical Disclaimer
@@ -754,9 +761,9 @@ fun QuizOverlay(
                                 modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)
                             ) {
                                 Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Outlined.Info, contentDescription = null, tint = primaryColor, modifier = Modifier.size(24.dp))
+                                    Icon(Icons.Outlined.Info, contentDescription = null, tint = quizAccent, modifier = Modifier.size(24.dp))
                                     Spacer(Modifier.width(12.dp))
-                                    Text("Educational Reference Only: Bloom provides compatibility insights based on algorithmic inputs. Bloom is a cycle tracking and educational tool, NOT a contraceptive device. We do not provide medical advice. Always consult a qualified healthcare professional.", style = MaterialTheme.typography.labelSmall, color = primaryColor, lineHeight = 14.sp)
+                                    Text("Educational Reference Only: Bloom provides compatibility insights based on algorithmic inputs. Bloom is a cycle tracking and educational tool, NOT a contraceptive device. We do not provide medical advice. Always consult a qualified healthcare professional.", style = MaterialTheme.typography.labelSmall, color = quizAccent, lineHeight = 14.sp)
                                 }
                             }
 
@@ -779,7 +786,7 @@ fun QuizOverlay(
                                                 Icon(Icons.Default.Warning, contentDescription = "Efficacy Warning", tint = Color(0xFFB07D3E), modifier = Modifier.size(18.dp))
                                             }
                                         }
-                                        Text("${result.effectiveness} effective • ${result.frequency}", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                                        Text("${result.effectiveness} effective • ${result.frequency}", style = MaterialTheme.typography.labelSmall, color = quizAppColors.textSecondary)
                                         if (overWeightThreshold == true && result.id == "patch") {
                                             Text("May have reduced efficacy at your current weight.", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB07D3E), modifier = Modifier.padding(top = 4.dp))
                                         }
@@ -793,7 +800,7 @@ fun QuizOverlay(
                             Button(
                                 onClick = { onComplete(recommendations.first()) }, 
                                 modifier = Modifier.fillMaxWidth().height(56.dp), 
-                                colors = ButtonDefaults.buttonColors(containerColor = primaryColor),
+                                colors = ButtonDefaults.buttonColors(containerColor = primaryColor, contentColor = quizAppColors.onPrimary),
                                 shape = CircleShape
                             ) {
                                 Text("Done", style = MaterialTheme.typography.titleMedium)
@@ -808,21 +815,23 @@ fun QuizOverlay(
 
 @Composable
 fun PrivacyNote() {
-    val fertileColor = LocalAppColors.current.secondary
+    val appColors = LocalAppColors.current
+    val fertileColor = appColors.secondary
+    val fertileAccent = appColors.secondaryAccent
     Row(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(fertileColor.copy(alpha = 0.1f)).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Default.Lock, contentDescription = null, tint = fertileColor, modifier = Modifier.size(16.dp))
+        Icon(Icons.Default.Lock, contentDescription = null, tint = fertileAccent, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(12.dp))
-        Text("Your health data is processed offline and never leaves this device.", style = MaterialTheme.typography.labelSmall, color = fertileColor)
+        Text("Your health data is processed offline and never leaves this device.", style = MaterialTheme.typography.labelSmall, color = fertileAccent)
     }
 }
 
 @Composable
 fun QuizStep(title: String, prompt: String, options: List<String>, onSelect: (String) -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(title.uppercase(), style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.sp), color = Color.Gray, modifier = Modifier.padding(bottom = 8.dp))
+        Text(title.uppercase(), style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.sp), color = LocalAppColors.current.textSecondary, modifier = Modifier.padding(bottom = 8.dp))
         Text(prompt, style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold), textAlign = TextAlign.Center, modifier = Modifier.padding(bottom = 32.dp))
         options.forEach { option ->
             Button(
@@ -842,7 +851,8 @@ fun ContraceptiveMethodRing(
     effectivenessText: String,
     isHormonal: Boolean
 ) {
-    val ringColor = if (isHormonal) LocalAppColors.current.primary else LocalAppColors.current.secondary
+    val appColors = LocalAppColors.current
+    val ringColor = if (isHormonal) appColors.primaryAccent else appColors.secondaryAccent
     val percentage = effectivenessText.replace("%", "").toFloatOrNull()?.div(100f) ?: 0.9f
 
     Box(modifier = Modifier.size(56.dp), contentAlignment = Alignment.Center) {
@@ -921,13 +931,15 @@ fun ReminderSection(
         }
     }
 
+    val appColors = LocalAppColors.current
+    val accentColor = appColors.primaryAccent
     Card(
         colors = CardDefaults.cardColors(containerColor = Color.White),
         shape = RoundedCornerShape(20.dp),
         modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp).border(1.dp, primaryColor.copy(alpha = 0.3f), RoundedCornerShape(20.dp))
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-            Text(reminderTitle, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = primaryColor)
+            Text(reminderTitle, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = accentColor)
             Spacer(Modifier.height(8.dp))
             Text(reminderDesc, style = MaterialTheme.typography.bodyMedium)
             
@@ -935,7 +947,7 @@ fun ReminderSection(
             Button(
                 onClick = { showSetup = true },
                 modifier = Modifier.heightIn(min = 48.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = primaryColor),
+                colors = ButtonDefaults.buttonColors(containerColor = primaryColor, contentColor = appColors.onPrimary),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Text("Setup Reminder")
@@ -961,7 +973,7 @@ fun ReminderSection(
             )
             DatePickerDialog(
                 onDismissRequest = { showDatePicker = false },
-                colors = DatePickerDefaults.colors(containerColor = LocalAppColors.current.surface),
+                colors = DatePickerDefaults.colors(containerColor = appColors.surface),
                 confirmButton = {
                     TextButton(onClick = {
                         datePickerState.selectedDateMillis?.let { millis ->
@@ -969,18 +981,19 @@ fun ReminderSection(
                             selectedDate = inst.toLocalDateTime(TimeZone.UTC).date
                         }
                         showDatePicker = false
-                    }) { Text("OK", color = primaryColor) }
+                    }) { Text("OK", color = accentColor) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
+                    TextButton(onClick = { showDatePicker = false }) { Text("Cancel", color = appColors.textSecondary) }
                 }
             ) {
                 DatePicker(
                     state = datePickerState,
                     colors = DatePickerDefaults.colors(
                         selectedDayContainerColor = primaryColor,
-                        todayDateBorderColor = primaryColor,
-                        todayContentColor = primaryColor
+                        selectedDayContentColor = appColors.onPrimary,
+                        todayDateBorderColor = accentColor,
+                        todayContentColor = accentColor
                     )
                 )
             }
@@ -993,15 +1006,15 @@ fun ReminderSection(
             val timePickerState = rememberTimePickerState(initialHour = initialHour, initialMinute = initialMinute)
             AlertDialog(
                 onDismissRequest = { showTimePicker = false },
-                containerColor = LocalAppColors.current.surface,
+                containerColor = appColors.surface,
                 title = { Text("Select Time") },
                 text = {
                     TimePicker(
                         state = timePickerState,
                         colors = TimePickerDefaults.colors(
-                            selectorColor = primaryColor,
-                            timeSelectorSelectedContainerColor = primaryColor.copy(alpha = 0.2f),
-                            timeSelectorSelectedContentColor = primaryColor
+                            selectorColor = accentColor,
+                            timeSelectorSelectedContainerColor = primaryColor.copy(alpha = 0.28f),
+                            timeSelectorSelectedContentColor = accentColor
                         )
                     )
                 },
@@ -1009,10 +1022,10 @@ fun ReminderSection(
                     TextButton(onClick = {
                         selectedTimeStr = "${timePickerState.hour.toString().padStart(2, '0')}:${timePickerState.minute.toString().padStart(2, '0')}"
                         showTimePicker = false
-                    }) { Text("OK", color = primaryColor) }
+                    }) { Text("OK", color = accentColor) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showTimePicker = false }) { Text("Cancel") }
+                    TextButton(onClick = { showTimePicker = false }) { Text("Cancel", color = appColors.textSecondary) }
                 }
             )
         }
@@ -1023,7 +1036,7 @@ fun ReminderSection(
                 enter = bloomOverlayEnter(),
                 exit = bloomOverlayExit()
             ),
-            containerColor = LocalAppColors.current.surface,
+            containerColor = appColors.surface,
             title = { Text("Setup Reminder") },
             text = {
                 Column {
@@ -1035,7 +1048,7 @@ fun ReminderSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(dateLabel, style = MaterialTheme.typography.bodyLarge)
-                        Text(selectedDate.toString(), color = primaryColor, fontWeight = FontWeight.Bold)
+                        Text(selectedDate.toString(), color = accentColor, fontWeight = FontWeight.Bold)
                     }
                     HorizontalDivider(color = Color.LightGray.copy(alpha = 0.3f))
                     if (showTimeRow) {
@@ -1045,7 +1058,7 @@ fun ReminderSection(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("Time", style = MaterialTheme.typography.bodyLarge)
-                            Text(selectedTimeStr, color = primaryColor, fontWeight = FontWeight.Bold)
+                            Text(selectedTimeStr, color = accentColor, fontWeight = FontWeight.Bold)
                         }
                         HorizontalDivider(color = Color.LightGray.copy(alpha = 0.3f))
                     }
@@ -1128,11 +1141,11 @@ fun ReminderSection(
                     }
                     showSetup = false
                 }) {
-                    Text("Save", color = primaryColor)
+                    Text("Save", color = accentColor)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showSetup = false }) { Text("Cancel") }
+                TextButton(onClick = { showSetup = false }) { Text("Cancel", color = appColors.textSecondary) }
             }
         )
     }
@@ -1167,6 +1180,8 @@ fun PregnancyTestTab(
         }
     }
 
+    val appColors = LocalAppColors.current
+    val accentColor = appColors.primaryAccent
     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         if (!isPartner) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1176,15 +1191,16 @@ fun PregnancyTestTab(
                         showFormDialog = true
                     },
                     modifier = Modifier.heightIn(min = 48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = primaryColor)
+                    colors = ButtonDefaults.buttonColors(containerColor = primaryColor, contentColor = appColors.onPrimary)
                 ) {
                     Text("Log Test")
                 }
                 OutlinedButton(
                     onClick = { showReminderDialog = true },
-                    modifier = Modifier.heightIn(min = 48.dp)
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.65f))
                 ) {
-                    Text("Monthly Reminder", color = primaryColor)
+                    Text("Monthly Reminder", color = accentColor)
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -1200,7 +1216,7 @@ fun PregnancyTestTab(
                     Text(
                         if (isPartner) "Synced Reminders" else "Monthly Reminders",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = primaryColor
+                        color = accentColor
                     )
                     Spacer(Modifier.height(8.dp))
                     ptReminders.forEach { reminder ->
@@ -1213,11 +1229,11 @@ fun PregnancyTestTab(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = primaryColor, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Pregnancy Test", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
-                                Text("${reminder.frequency} at ${reminder.timeOfDay ?: "N/A"}$dateStr", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                                Text("${reminder.frequency} at ${reminder.timeOfDay ?: "N/A"}$dateStr", style = MaterialTheme.typography.bodySmall, color = appColors.textSecondary)
                             }
                             if (!isPartner) {
                                 IconButton(onClick = {
@@ -1226,7 +1242,7 @@ fun PregnancyTestTab(
                                         reminderNotificationId(reminder.type, reminder.frequency)
                                     )
                                 }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete Reminder", tint = Color.Gray)
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete Reminder", tint = appColors.textSecondary)
                                 }
                             }
                         }
@@ -1239,7 +1255,7 @@ fun PregnancyTestTab(
         Spacer(Modifier.height(8.dp))
         
         if (tests.isEmpty()) {
-            Text("No tests logged yet.", color = Color.Gray, style = MaterialTheme.typography.bodyMedium)
+            Text("No tests logged yet.", color = appColors.textSecondary, style = MaterialTheme.typography.bodyMedium)
         } else {
             tests.forEach { pt ->
                 PregnancyTestItemCard(
@@ -1310,7 +1326,7 @@ fun PregnancyTestTab(
             )
             DatePickerDialog(
                 onDismissRequest = { showDatePicker = false },
-                colors = DatePickerDefaults.colors(containerColor = LocalAppColors.current.surface),
+                colors = DatePickerDefaults.colors(containerColor = appColors.surface),
                 confirmButton = {
                     TextButton(onClick = {
                         datePickerState.selectedDateMillis?.let { millis ->
@@ -1318,18 +1334,19 @@ fun PregnancyTestTab(
                             selectedDate = inst.toLocalDateTime(TimeZone.UTC).date
                         }
                         showDatePicker = false
-                    }) { Text("OK", color = primaryColor) }
+                    }) { Text("OK", color = accentColor) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
+                    TextButton(onClick = { showDatePicker = false }) { Text("Cancel", color = appColors.textSecondary) }
                 }
             ) {
                 DatePicker(
                     state = datePickerState,
                     colors = DatePickerDefaults.colors(
                         selectedDayContainerColor = primaryColor,
-                        todayDateBorderColor = primaryColor,
-                        todayContentColor = primaryColor
+                        selectedDayContentColor = appColors.onPrimary,
+                        todayDateBorderColor = accentColor,
+                        todayContentColor = accentColor
                     )
                 )
             }
@@ -1339,15 +1356,15 @@ fun PregnancyTestTab(
             val timePickerState = rememberTimePickerState(initialHour = 10, initialMinute = 0)
             AlertDialog(
                 onDismissRequest = { showTimePicker = false },
-                containerColor = LocalAppColors.current.surface,
+                containerColor = appColors.surface,
                 title = { Text("Select Time") },
                 text = {
                     TimePicker(
                         state = timePickerState,
                         colors = TimePickerDefaults.colors(
-                            selectorColor = primaryColor,
-                            timeSelectorSelectedContainerColor = primaryColor.copy(alpha = 0.2f),
-                            timeSelectorSelectedContentColor = primaryColor
+                            selectorColor = accentColor,
+                            timeSelectorSelectedContainerColor = primaryColor.copy(alpha = 0.28f),
+                            timeSelectorSelectedContentColor = accentColor
                         )
                     )
                 },
@@ -1355,10 +1372,10 @@ fun PregnancyTestTab(
                     TextButton(onClick = {
                         selectedTimeStr = "${timePickerState.hour.toString().padStart(2, '0')}:${timePickerState.minute.toString().padStart(2, '0')}"
                         showTimePicker = false
-                    }) { Text("OK", color = primaryColor) }
+                    }) { Text("OK", color = accentColor) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showTimePicker = false }) { Text("Cancel") }
+                    TextButton(onClick = { showTimePicker = false }) { Text("Cancel", color = appColors.textSecondary) }
                 }
             )
         }
@@ -1369,7 +1386,7 @@ fun PregnancyTestTab(
                 enter = bloomOverlayEnter(),
                 exit = bloomOverlayExit()
             ),
-            containerColor = LocalAppColors.current.surface,
+            containerColor = appColors.surface,
             title = { Text("Monthly Reminder") },
             text = {
                 Column {
@@ -1381,7 +1398,7 @@ fun PregnancyTestTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Start Date", style = MaterialTheme.typography.bodyLarge)
-                        Text(selectedDate.toString(), color = primaryColor, fontWeight = FontWeight.Bold)
+                        Text(selectedDate.toString(), color = accentColor, fontWeight = FontWeight.Bold)
                     }
                     HorizontalDivider(color = Color.LightGray.copy(alpha = 0.3f))
                     Row(
@@ -1390,7 +1407,7 @@ fun PregnancyTestTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Time", style = MaterialTheme.typography.bodyLarge)
-                        Text(selectedTimeStr, color = primaryColor, fontWeight = FontWeight.Bold)
+                        Text(selectedTimeStr, color = accentColor, fontWeight = FontWeight.Bold)
                     }
                     HorizontalDivider(color = Color.LightGray.copy(alpha = 0.3f))
                 }
@@ -1415,10 +1432,10 @@ fun PregnancyTestTab(
                     
                     notificationScheduler.scheduleNotification(reminderNotificationId("Pregnancy Test", "Monthly"), "Bloom", "🌸 Time for a quick check-in", recurringDelay)
                     showReminderDialog = false
-                }) { Text("Yes, Remind Me", color = primaryColor) }
+                }) { Text("Yes, Remind Me", color = accentColor) }
             },
             dismissButton = {
-                TextButton(onClick = { showReminderDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showReminderDialog = false }) { Text("Cancel", color = appColors.textSecondary) }
             }
         )
     }

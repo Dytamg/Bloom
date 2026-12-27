@@ -37,7 +37,7 @@ fun FallbackErrorScreen(
             Icon(
                 Icons.Default.ErrorOutline,
                 contentDescription = null,
-                tint = LocalAppColors.current.primary,
+                tint = LocalAppColors.current.primaryAccent,
                 modifier = Modifier.size(64.dp)
             )
             
@@ -54,7 +54,7 @@ fun FallbackErrorScreen(
             Text(
                 message,
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.Gray,
+                color = LocalAppColors.current.textSecondary,
                 textAlign = TextAlign.Center
             )
 
@@ -64,7 +64,7 @@ fun FallbackErrorScreen(
                 onClick = onRestart,
                 modifier = Modifier.fillMaxWidth().height(56.dp),
                 shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.primary)
+                colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.primary, contentColor = LocalAppColors.current.onPrimary)
             ) {
                 Text("Attempt Restart", style = MaterialTheme.typography.titleMedium)
             }

@@ -596,7 +596,7 @@ fun AppContent(
                     },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text(AppStrings.get("partner_revoked_connect_btn"), color = appColors.primary)
+                    Text(AppStrings.get("partner_revoked_connect_btn"), color = appColors.primaryAccent)
                 }
             },
             dismissButton = {
@@ -604,7 +604,7 @@ fun AppContent(
                     onClick = { showPartnerRevokedDialog = false },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text(AppStrings.get("stop_sharing_dismiss_btn"))
+                    Text(AppStrings.get("stop_sharing_dismiss_btn"), color = appColors.textSecondary)
                 }
             }
         )
@@ -893,12 +893,19 @@ fun AppContent(
                             containerColor = Color.White.copy(alpha = 0.95f),
                             tonalElevation = 8.dp
                         ) {
+                            val navItemColors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = appColors.secondaryAccent,
+                                selectedTextColor = appColors.secondaryAccent,
+                                unselectedIconColor = appColors.textSecondary,
+                                unselectedTextColor = appColors.textSecondary,
+                                indicatorColor = appColors.secondary.copy(alpha = 0.22f)
+                            )
                             NavigationBarItem(
                                 icon = { BloomNavBarIcon(Icons.Default.Home, currentScreen is Screen.Home) },
                                 label = { Text("Home", style = MaterialTheme.typography.labelSmall) },
                                 selected = currentScreen is Screen.Home,
                                 onClick = { onScreenChange(Screen.Home) },
-                                colors = NavigationBarItemDefaults.colors(selectedIconColor = appColors.secondary, indicatorColor = appColors.secondary.copy(alpha=0.1f))
+                                colors = navItemColors
                             )
                             if (!state.isPartner) {
                                 NavigationBarItem(
@@ -906,14 +913,14 @@ fun AppContent(
                                     label = { Text("Calendar", style = MaterialTheme.typography.labelSmall) },
                                     selected = currentScreen is Screen.Calendar,
                                     onClick = { onScreenChange(Screen.Calendar) },
-                                    colors = NavigationBarItemDefaults.colors(selectedIconColor = appColors.secondary, indicatorColor = appColors.secondary.copy(alpha=0.1f))
+                                    colors = navItemColors
                                 )
                                 NavigationBarItem(
                                     icon = { BloomNavBarIcon(Icons.Default.Favorite, currentScreen is Screen.Hub) },
                                     label = { Text("Hub", style = MaterialTheme.typography.labelSmall) },
                                     selected = currentScreen is Screen.Hub,
                                     onClick = { onScreenChange(Screen.Hub) },
-                                    colors = NavigationBarItemDefaults.colors(selectedIconColor = appColors.secondary, indicatorColor = appColors.secondary.copy(alpha=0.1f))
+                                    colors = navItemColors
                                 )
                                 NavigationBarItem(
                                     icon = { BloomNavBarIcon(Icons.Default.Group, currentScreen is Screen.ShareSyncCode || currentScreen is Screen.PartnerPermissions) },
@@ -922,7 +929,7 @@ fun AppContent(
                                     onClick = { 
                                         onScreenChange(Screen.ShareSyncCode)
                                     },
-                                    colors = NavigationBarItemDefaults.colors(selectedIconColor = appColors.secondary, indicatorColor = appColors.secondary.copy(alpha=0.1f))
+                                    colors = navItemColors
                                 )
                             } else {
                                 // Partner: show tabs based on owner-granted permissions
@@ -938,7 +945,7 @@ fun AppContent(
                                         label = { Text("Calendar", style = MaterialTheme.typography.labelSmall) },
                                         selected = currentScreen is Screen.Calendar,
                                         onClick = { onScreenChange(Screen.Calendar) },
-                                        colors = NavigationBarItemDefaults.colors(selectedIconColor = appColors.secondary, indicatorColor = appColors.secondary.copy(alpha=0.1f))
+                                        colors = navItemColors
                                     )
                                 }
                                 if (partnerPerms.shareBirthControl || partnerPerms.sharePregnancyTests) {
@@ -947,7 +954,7 @@ fun AppContent(
                                         label = { Text("Hub", style = MaterialTheme.typography.labelSmall) },
                                         selected = currentScreen is Screen.Hub,
                                         onClick = { onScreenChange(Screen.Hub) },
-                                        colors = NavigationBarItemDefaults.colors(selectedIconColor = appColors.secondary, indicatorColor = appColors.secondary.copy(alpha=0.1f))
+                                        colors = navItemColors
                                     )
                                 }
                             }
