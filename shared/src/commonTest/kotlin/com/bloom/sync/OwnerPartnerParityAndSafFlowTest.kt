@@ -674,7 +674,7 @@ class OwnerPartnerParityAndSafFlowTest {
                     ownerTracker.refreshGeneration.value >= ownerGen2 + 3 &&
                         ownerTracker.loggedDates.value.size == 15 &&
                         ownerTracker.predictedDates.value.isNotEmpty() &&
-                        ownerTracker.fertileDates.value.isNotEmpty()
+                        ownerTracker.fertileDates.value.isEmpty()
                 }
 
                 assertNotNull(ownerSync.prepareAndUploadPayload())
@@ -684,7 +684,7 @@ class OwnerPartnerParityAndSafFlowTest {
                     partnerTracker.refreshGeneration.value > partnerGen2 &&
                         partnerTracker.loggedDates.value.size == 15 &&
                         partnerTracker.predictedDates.value.isNotEmpty() &&
-                        partnerTracker.fertileDates.value.isNotEmpty()
+                        partnerTracker.fertileDates.value.isEmpty()
                 }
 
                 assertEquals(ownerTracker.loggedDates.value, partnerTracker.loggedDates.value)
@@ -761,7 +761,7 @@ class OwnerPartnerParityAndSafFlowTest {
                         partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList().size == 1 &&
                         partnerTracker.loggedDates.value.size == 15 &&
                         partnerTracker.predictedDates.value.isNotEmpty() &&
-                        partnerTracker.fertileDates.value.isNotEmpty()
+                        partnerTracker.fertileDates.value.isEmpty()
                 }
                 assertEquals(ownerTracker.loggedDates.value, partnerTracker.loggedDates.value)
                 assertEquals(ownerTracker.predictedDates.value, partnerTracker.predictedDates.value)
@@ -1844,5 +1844,178 @@ class OwnerPartnerParityAndSafFlowTest {
         assertTrue(SyncRoleResolver.isOwnerMode(SyncRole.NONE, targetSyncId = null, userId = "legacy-owner"))
         assertTrue(SyncRoleResolver.isOwnerMode(SyncRole.NONE, targetSyncId = "", safFileUri = "content://partner"))
         assertTrue(SyncRoleResolver.isOwnerMode(SyncRole.NONE, targetSyncId = null, recoverySafUri = "content://recovery"))
+    }
+
+    @Test
+    fun testOwnerPartnerHybridIudParity_fullShare_redactedFlow_privacy_and_copperIud() {
+        runBlocking {
+            val bridge = RustBridge()
+            assertTrue(RustBridge.isLoaded)
+            val crypto = RustSyncCryptoBridge(bridge)
+            val safStore = InMemorySafDriveStore()
+            val ownerDb = createInMemoryTestDatabase()
+            val partnerDb = createInMemoryTestDatabase()
+            val safUri = "content://com.android.externalstorage.documents/document/primary%3ABloom%2Fhybrid_parity.bloom"
+            val ownerStore = TestDeviceStore()
+            val (_, initialKey) = createOwnerSession(bridge, ownerStore, safUri)
+            val partnerStore = TestDeviceStore(
+                targetSyncId = SAF_SYNC_TARGET_ID,
+                secretKey = initialKey.copyOf(),
+                syncRole = SyncRole.PARTNER,
+                safUri = safUri
+            )
+            val ownerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val partnerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val ownerSync = SyncManager(ownerDb, crypto, ownerStore, safStore, ownerScope, changeDebounceMs = 50L)
+                val partnerSync = SyncManager(partnerDb, crypto, partnerStore, safStore, partnerScope, changeDebounceMs = 50L)
+
+                // Seed intermittent hormonal IUD history with pre-bleed PMS (learns pmsLeadDays = 2)
+                val today = LocalDate.parse("2026-04-05")
+                ownerDb.cycleQueries.setBirthControlWithReminder("Hormonal IUD (Mirena/Liletta)", null, true)
+                ownerDb.cycleQueries.insertEntry("2026-01-03", 0, null, null, 4, "Cramps")
+                ownerDb.cycleQueries.insertEntry("2026-01-05", 3, null, null, null, null)
+                ownerDb.cycleQueries.insertEntry("2026-02-01", 0, null, null, 5, "Cramps")
+                ownerDb.cycleQueries.insertEntry("2026-03-02", 3, null, null, null, null)
+                ownerDb.cycleQueries.insertEntry("2026-04-01", 0, null, null, 5, "Cramps")
+
+                suspend fun syncAndSnapshot(perms: PartnerPermissions): Pair<com.bloom.tracker.DashboardComputation, com.bloom.tracker.DashboardComputation> {
+                    bridge.savePartnerPermissions(perms)
+                    assertNotNull(ownerSync.prepareAndUploadPayload())
+                    assertTrue(partnerSync.manualRefresh(forceResync = true))
+                    val ownerSnap = com.bloom.tracker.computeDashboardSnapshot(
+                        entries = ownerDb.cycleQueries.selectAllEntries().executeAsList(),
+                        birthControl = ownerDb.cycleQueries.getBirthControl().executeAsOneOrNull(),
+                        isPartnerView = false,
+                        partnerPerms = PartnerPermissions(),
+                        today = today,
+                        rustBridge = bridge,
+                        pregnancyTests = ownerDb.cycleQueries.selectAllPregnancyTests().executeAsList()
+                    )
+                    val partnerSnap = com.bloom.tracker.computeDashboardSnapshot(
+                        entries = partnerDb.cycleQueries.selectAllEntries().executeAsList(),
+                        birthControl = partnerDb.cycleQueries.getBirthControl().executeAsOneOrNull(),
+                        isPartnerView = true,
+                        partnerPerms = bridge.getPartnerPermissions(),
+                        today = today,
+                        rustBridge = bridge,
+                        pregnancyTests = partnerDb.cycleQueries.selectAllPregnancyTests().executeAsList()
+                    )
+                    return ownerSnap to partnerSnap
+                }
+
+                // 1. Full share -> Partner matches Owner 100%, including 3-stage symptom ring segments
+                val (ownerFull, partnerFull) = syncAndSnapshot(
+                    PartnerPermissions(
+                        shareCyclePhase = true,
+                        shareFlowIntensity = true,
+                        shareSymptomsMoods = true,
+                        shareBirthControl = true
+                    )
+                )
+                assertTrue(ownerFull.useSymptomCycleMode)
+                assertTrue(partnerFull.useSymptomCycleMode)
+                assertEquals(2, partnerFull.symptomSummary.bleedingAnchors)
+                assertEquals(2, partnerFull.symptomSummary.symptomOnlyAnchors)
+                assertEquals(2, partnerFull.symptomSummary.pmsLeadDays)
+                assertEquals("High", partnerFull.symptomSummary.confidence)
+                assertEquals(ownerFull.symptomSummary.bleedingAnchors, partnerFull.symptomSummary.bleedingAnchors)
+                assertEquals(ownerFull.symptomSummary.symptomOnlyAnchors, partnerFull.symptomSummary.symptomOnlyAnchors)
+                assertEquals(ownerFull.symptomSummary.pmsLeadDays, partnerFull.symptomSummary.pmsLeadDays)
+                assertEquals(ownerFull.symptomSummary.estimatedCycleLength, partnerFull.symptomSummary.estimatedCycleLength)
+                val partnerSegments = com.bloom.ui.computeSymptomRingSegments(
+                    totalDays = partnerFull.symptomSummary.estimatedCycleLength,
+                    avgEpisodeDurationDays = partnerFull.symptomSummary.avgEpisodeDuration.toIntOrNull() ?: 0,
+                    pmsLeadDays = partnerFull.symptomSummary.pmsLeadDays
+                )
+                assertEquals(
+                    listOf(
+                        com.bloom.ui.SymptomRingStage.SYMPTOM_WINDOW,
+                        com.bloom.ui.SymptomRingStage.QUIET_DAYS,
+                        com.bloom.ui.SymptomRingStage.LEAD_IN_WINDOW
+                    ),
+                    partnerSegments.map { it.stage }
+                )
+
+                // 2. Redacted flow (phase=true, flow=false, symptoms=true, bc=true)
+                //    Raw synced bleeding rows are redacted to intensity=1, yet Partner parity holds!
+                val (_, partnerRedactedFlow) = syncAndSnapshot(
+                    PartnerPermissions(
+                        shareCyclePhase = true,
+                        shareFlowIntensity = false,
+                        shareSymptomsMoods = true,
+                        shareBirthControl = true
+                    )
+                )
+                val partnerBleedRow = partnerDb.cycleQueries.selectAllEntries().executeAsList().first { it.date == "2026-01-05" }
+                assertEquals(1, partnerBleedRow.intensity, "Partner must not see raw flow intensity when shareFlowIntensity=false")
+                assertTrue(partnerRedactedFlow.useSymptomCycleMode)
+                assertEquals(2, partnerRedactedFlow.symptomSummary.bleedingAnchors)
+                assertEquals(2, partnerRedactedFlow.symptomSummary.symptomOnlyAnchors)
+                assertEquals(2, partnerRedactedFlow.symptomSummary.pmsLeadDays)
+                assertEquals("High", partnerRedactedFlow.symptomSummary.confidence)
+
+                // 3. Symptoms hidden -> zero symptom leak, empty ring segments
+                val (_, partnerNoSymptoms) = syncAndSnapshot(
+                    PartnerPermissions(
+                        shareCyclePhase = true,
+                        shareFlowIntensity = true,
+                        shareSymptomsMoods = false,
+                        shareBirthControl = true
+                    )
+                )
+                assertEquals(0, partnerNoSymptoms.symptomSummary.episodesTracked)
+                assertEquals(0, partnerNoSymptoms.symptomSummary.symptomOnlyAnchors)
+                assertEquals(0, partnerNoSymptoms.symptomSummary.pmsLeadDays)
+                assertEquals("None", partnerNoSymptoms.symptomSummary.confidence)
+                assertTrue(
+                    com.bloom.ui.computeSymptomRingSegments(
+                        partnerNoSymptoms.symptomSummary.estimatedCycleLength,
+                        partnerNoSymptoms.symptomSummary.avgEpisodeDuration.toIntOrNull() ?: 0,
+                        partnerNoSymptoms.symptomSummary.pmsLeadDays
+                    ).isEmpty()
+                )
+
+                // 4. Phase hidden -> HiddenByPartner
+                val (_, partnerNoPhase) = syncAndSnapshot(
+                    PartnerPermissions(
+                        shareCyclePhase = false,
+                        shareSymptomsMoods = true,
+                        shareBirthControl = true
+                    )
+                )
+                assertEquals(com.bloom.tracker.DashboardVisualState.HiddenByPartner, partnerNoPhase.visualState)
+                assertFalse(partnerNoPhase.useSymptomCycleMode)
+
+                // 5. Copper IUD overdue -> Partner gets CopperIudMissedPeriod only when shareBirthControl=true
+                ownerDb.cycleQueries.setBirthControlWithReminder("Copper IUD", null, true)
+                val (_, partnerCopperShared) = syncAndSnapshot(
+                    PartnerPermissions(shareCyclePhase = true, shareBirthControl = true)
+                )
+                assertTrue(partnerCopperShared.visualState is com.bloom.tracker.DashboardVisualState.CopperIudMissedPeriod)
+                val (_, partnerCopperHidden) = syncAndSnapshot(
+                    PartnerPermissions(shareCyclePhase = true, shareBirthControl = false)
+                )
+                assertFalse(partnerCopperHidden.visualState is com.bloom.tracker.DashboardVisualState.CopperIudMissedPeriod)
+
+                // 6. Positive pregnancy test pauses Copper IUD alert only when sharePregnancyTests=true
+                ownerDb.cycleQueries.insertPregnancyTest("2026-04-01", "Positive")
+                val (ownerPregnant, partnerPregnantShared) = syncAndSnapshot(
+                    PartnerPermissions(shareCyclePhase = true, shareBirthControl = true, sharePregnancyTests = true)
+                )
+                assertTrue(ownerPregnant.hasActivePositivePregnancy)
+                assertEquals(com.bloom.tracker.DashboardVisualState.PositivePregnancy(5), ownerPregnant.visualState)
+                assertTrue(partnerPregnantShared.hasActivePositivePregnancy)
+                assertEquals(com.bloom.tracker.DashboardVisualState.PositivePregnancy(5), partnerPregnantShared.visualState)
+                val (_, partnerPregnantHidden) = syncAndSnapshot(
+                    PartnerPermissions(shareCyclePhase = true, shareBirthControl = true, sharePregnancyTests = false)
+                )
+                assertFalse(partnerPregnantHidden.hasActivePositivePregnancy)
+                assertTrue(partnerPregnantHidden.visualState is com.bloom.tracker.DashboardVisualState.CopperIudMissedPeriod)
+            } finally {
+                ownerScope.cancel()
+                partnerScope.cancel()
+            }
+        }
     }
 }

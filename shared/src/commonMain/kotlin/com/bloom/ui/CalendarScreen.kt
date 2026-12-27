@@ -342,7 +342,8 @@ fun CalendarScreen(
     pregnancyTests: List<PregnancyTest> = emptyList(),
     onSavePregnancyTest: ((PregnancyTest?, String, String) -> Unit)? = null,
     onDeletePregnancyTest: ((PregnancyTest) -> Unit)? = null,
-    defaultLogIntensity: Int = 3
+    defaultLogIntensity: Int = 3,
+    hideFertileLegend: Boolean = false
 ) {
     val coroutineScope = rememberCoroutineScope()
     val initialPage = 500
@@ -470,7 +471,11 @@ fun CalendarScreen(
 
             val filteredLoggedDates = if (isPartner && (partnerPerms?.shareCyclePhase != true)) emptySet() else loggedDates
             val filteredPredictedDates = if (isPartner && (partnerPerms?.shareCyclePhase != true)) emptySet() else predictedDates
-            val filteredFertileDates = if (isPartner && (partnerPerms?.shareCyclePhase != true)) emptySet() else fertileDates
+            val filteredFertileDates = if ((isPartner && partnerPerms?.shareCyclePhase != true) || hideFertileLegend) {
+                emptySet()
+            } else {
+                fertileDates
+            }
 
             CalendarGrid(
                 currentMonth = pageMonth,
@@ -488,7 +493,11 @@ fun CalendarScreen(
             )
         }
 
-        CalendarLegend(isPartner = isPartner, partnerPerms = partnerPerms)
+        CalendarLegend(
+            isPartner = isPartner,
+            partnerPerms = partnerPerms,
+            hideFertileLegend = hideFertileLegend
+        )
         
         Spacer(modifier = Modifier.height(16.dp))
         
@@ -1152,7 +1161,8 @@ fun HistoryItem(entry: CycleEntry, isPartner: Boolean = false, partnerPerms: Par
 @Composable
 fun CalendarLegend(
     isPartner: Boolean = false,
-    partnerPerms: PartnerPermissions? = null
+    partnerPerms: PartnerPermissions? = null,
+    hideFertileLegend: Boolean = false
 ) {
     val appColors = LocalAppColors.current
     val PeriodColor = appColors.primaryVariant
@@ -1195,19 +1205,21 @@ fun CalendarLegend(
                 }
             )
 
-            // 3. Fertile Indicator: soft rounded-square + subtle border (matches CalendarGrid RoundedCornerShape(8.dp))
-            LegendItem(
-                text = "Fertile",
-                icon = {
-                    val legendFertileShape = RoundedCornerShape(4.dp)
-                    Box(
-                        modifier = Modifier
-                            .size(14.dp)
-                            .background(FertileColor, legendFertileShape)
-                            .border(1.25.dp, Color(0xFF2E6B38).copy(alpha = 0.6f), legendFertileShape)
-                    )
-                }
-            )
+            if (!hideFertileLegend) {
+                // 3. Fertile Indicator: soft rounded-square + subtle border (matches CalendarGrid RoundedCornerShape(8.dp))
+                LegendItem(
+                    text = "Fertile",
+                    icon = {
+                        val legendFertileShape = RoundedCornerShape(4.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .background(FertileColor, legendFertileShape)
+                                .border(1.25.dp, Color(0xFF2E6B38).copy(alpha = 0.6f), legendFertileShape)
+                        )
+                    }
+                )
+            }
         }
 
         if (showSymptoms) {

@@ -218,6 +218,35 @@ internal object SyncPayloadMapper {
         )
     }
 
+    fun commitSanitizedPayloadToDatabase(
+        database: BloomDatabase,
+        sanitizedPayload: SyncPayload
+    ) {
+        val queries = database.cycleQueries
+        val cleanedBc = sanitizedPayload.birthControl
+        database.transaction {
+            queries.deleteAllEntries()
+            queries.deleteAllPregnancyTests()
+            queries.deleteAllReminders()
+
+            if (cleanedBc != null) {
+                queries.setBirthControlWithReminder(cleanedBc.type, cleanedBc.reminderTime, cleanedBc.isActive)
+            } else {
+                queries.deleteBirthControl()
+            }
+
+            sanitizedPayload.entries.forEach { entry ->
+                queries.insertEntry(entry.date, entry.intensity, entry.notes, entry.sexualRelations, entry.painLevel, entry.symptoms)
+            }
+            sanitizedPayload.pregnancyTests.forEach { pt ->
+                queries.insertPregnancyTest(pt.date, pt.result)
+            }
+            sanitizedPayload.reminders.forEach { rm ->
+                queries.insertReminder(rm.type, rm.frequency, rm.timeOfDay, rm.nextDate, rm.isActive)
+            }
+        }
+    }
+
     fun commitPayloadToDatabase(
         database: BloomDatabase,
         payload: SyncPayload,

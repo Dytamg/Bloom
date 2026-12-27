@@ -16,6 +16,7 @@ expect class RustBridge() {
     fun getPartnerPermissions(): PartnerPermissions
     fun generateRandomKey(): ByteArray
     fun getCyclePredictions(history: List<com.bloom.db.CycleEntry>): com.bloom.tracker.CyclePredictionResult
+    fun calculateNextCycleContextualJson(requestJson: String): String
     fun analyzeSymptomCycle(
         history: List<com.bloom.db.CycleEntry>,
         latestBleedingDate: String?,

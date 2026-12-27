@@ -16,7 +16,8 @@ use crate::dashboard_metrics::{
     compute_dashboard_snapshot_internal,
 };
 use crate::domain::{
-    analyze_cycle_history_internal, calculate_next_cycle_native_internal, calculate_phase_internal,
+    analyze_cycle_history_internal, calculate_next_cycle_contextual_native_internal,
+    calculate_next_cycle_native_internal, calculate_phase_internal,
     get_partner_permissions_internal, save_partner_permissions_internal, PartnerPermissions,
 };
 use crate::symptom_cycle::analyze_symptom_cycle_native_internal;
@@ -315,6 +316,18 @@ pub extern "system" fn Java_com_bloom_ffi_RustBridge_calculateNextCycleNative(
 ) -> jstring {
     with_jni_json_io(env, history_json, |_env, history_str| {
         calculate_next_cycle_native_internal(history_str)
+    })
+}
+
+#[no_mangle]
+#[allow(clippy::needless_pass_by_value)]
+pub extern "system" fn Java_com_bloom_ffi_RustBridge_calculate_1next_1cycle_1contextual(
+    env: JNIEnv,
+    _class: JClass,
+    request_json: JString,
+) -> jstring {
+    with_jni_json_io(env, request_json, |_env, json| {
+        calculate_next_cycle_contextual_native_internal(json)
     })
 }
 

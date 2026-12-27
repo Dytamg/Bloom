@@ -1,6 +1,28 @@
 package com.bloom.ffi
 
 import com.bloom.sync.PartnerPermissions
+import kotlinx.serialization.Serializable
+
+@Serializable
+private data class RustSyncEntryWire(
+    val date: String,
+    val intensity: Int,
+    val notes: String? = null
+)
+
+@Serializable
+private data class RustSymptomRowWire(
+    val date: String,
+    val intensity: Int,
+    val painLevel: Int? = null,
+    val symptoms: String? = null
+)
+
+@Serializable
+private data class RustUnwrappedEnvelopeWire(
+    val keyId: String? = null,
+    val ciphertext: String = ""
+)
 
 actual class RustBridge actual constructor() {
     companion object {
@@ -40,6 +62,7 @@ actual class RustBridge actual constructor() {
     private external fun get_partner_permissions_json(): String?
     private external fun generate_random_key(): ByteArray?
     private external fun calculateNextCycleNative(historyJson: String): String?
+    private external fun calculate_next_cycle_contextual(requestJson: String): String?
     private external fun analyze_symptom_cycle(
         historyJson: String,
         latestBleedingDate: String,
@@ -73,11 +96,9 @@ actual class RustBridge actual constructor() {
 
     actual fun getCyclePredictions(history: List<com.bloom.db.CycleEntry>): com.bloom.tracker.CyclePredictionResult {
         if (!isLoaded) return com.bloom.tracker.CyclePredictionResult()
-        @kotlinx.serialization.Serializable
-        data class SyncEntry(val date: String, val intensity: Int, val notes: String?)
-        val syncHistory = history.map { SyncEntry(it.date, it.intensity ?: 0, it.notes) }
+        val syncHistory = history.map { RustSyncEntryWire(it.date, it.intensity ?: 0, it.notes) }
         val jsonPayload = com.bloom.utils.AppJson.encodeToString(
-            kotlinx.serialization.builtins.ListSerializer(SyncEntry.serializer()),
+            kotlinx.serialization.builtins.ListSerializer(RustSyncEntryWire.serializer()),
             syncHistory
         )
         val resultJson = safeCalculateNextCycleNative(jsonPayload)
@@ -91,24 +112,26 @@ actual class RustBridge actual constructor() {
         }
     }
 
+    actual fun calculateNextCycleContextualJson(requestJson: String): String {
+        val defaultJson = """{"expectedPeriodDays":[],"fertileWindow":[],"currentDayOfCycle":1,"estimatedLength":28,"varianceDays":0,"isIrregular":false}"""
+        if (!isLoaded) {
+            android.util.Log.e("RustBridge", "Native library not loaded; using fallback for calculateNextCycleContextualJson")
+            return defaultJson
+        }
+        return runCatching { calculate_next_cycle_contextual(requestJson) }.getOrNull() ?: defaultJson
+    }
+
     actual fun analyzeSymptomCycle(
         history: List<com.bloom.db.CycleEntry>,
         latestBleedingDate: String?,
         priorCycleLength: Int
     ): com.bloom.tracker.SymptomCycleAnalysisResult {
         if (!isLoaded) return com.bloom.tracker.SymptomCycleAnalysisResult()
-        @kotlinx.serialization.Serializable
-        data class SymptomRow(
-            val date: String,
-            val intensity: Int,
-            val painLevel: Int?,
-            val symptoms: String?
-        )
         val payload = history.map {
-            SymptomRow(it.date, it.intensity ?: 0, it.painLevel, it.symptoms)
+            RustSymptomRowWire(it.date, it.intensity ?: 0, it.painLevel, it.symptoms)
         }
         val jsonPayload = com.bloom.utils.AppJson.encodeToString(
-            kotlinx.serialization.builtins.ListSerializer(SymptomRow.serializer()),
+            kotlinx.serialization.builtins.ListSerializer(RustSymptomRowWire.serializer()),
             payload
         )
         val resultJson = runCatching {
@@ -285,11 +308,9 @@ actual class RustBridge actual constructor() {
 
     actual fun unwrapSyncEnvelope(rawBlob: String): Pair<String?, String> {
         requireNativeLoaded()
-        @kotlinx.serialization.Serializable
-        data class UnwrappedEnvelope(val keyId: String? = null, val ciphertext: String = "")
         val json = runCatching { unwrap_sync_envelope(rawBlob) }.getOrNull() ?: return null to rawBlob
         return runCatching {
-            val parsed = com.bloom.utils.AppJson.decodeFromString(UnwrappedEnvelope.serializer(), json)
+            val parsed = com.bloom.utils.AppJson.decodeFromString(RustUnwrappedEnvelopeWire.serializer(), json)
             parsed.keyId to parsed.ciphertext
         }.getOrDefault(null to rawBlob)
     }
@@ -338,17 +359,26 @@ actual class RustBridge actual constructor() {
     }
 
     actual fun classifyBirthControlJson(inputJson: String): String {
-        if (!isLoaded) return """{"isCopperIud":false,"isAmenorrheic":false}"""
+        if (!isLoaded) {
+            android.util.Log.e("RustBridge", "Native library not loaded; using fallback for classifyBirthControlJson")
+            return """{"isCopperIud":false,"isAmenorrheic":false,"suppressesFertility":false,"isPausedMode":false}"""
+        }
         return runCatching { classify_birth_control(inputJson) }.getOrNull().orEmpty()
     }
 
     actual fun computeCycleStatsJson(requestJson: String): String {
-        if (!isLoaded) return ""
+        if (!isLoaded) {
+            android.util.Log.e("RustBridge", "Native library not loaded; using fallback for computeCycleStatsJson")
+            return ""
+        }
         return runCatching { compute_cycle_stats(requestJson) }.getOrNull().orEmpty()
     }
 
     actual fun computeDashboardSnapshotJson(requestJson: String): String {
-        if (!isLoaded) return ""
+        if (!isLoaded) {
+            android.util.Log.e("RustBridge", "Native library not loaded; using fallback for computeDashboardSnapshotJson")
+            return ""
+        }
         return runCatching { compute_dashboard_snapshot(requestJson) }.getOrNull().orEmpty()
     }
 }

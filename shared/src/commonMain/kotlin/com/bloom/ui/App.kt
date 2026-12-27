@@ -212,6 +212,9 @@ fun App(
 
     var syncProviderMode by remember { mutableStateOf(SyncProviderMode.SAF_FILE) }
     var permsVersion by remember { mutableStateOf(0) }
+    var currentLocalDate by remember {
+        mutableStateOf(Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date)
+    }
     val syncBlobClient = rememberSyncBlobClient(storage)
     val recoveryBlobClient = rememberRecoveryBlobClient(storage)
     val syncManager = remember(database, rustBridge, storage, syncBlobClient, recoveryBlobClient, cycleTracker, backgroundSyncScheduler, isInitializing) { 
@@ -259,6 +262,11 @@ fun App(
                 }
                 sessionManager.lock()
             } else if (event == Lifecycle.Event.ON_RESUME) {
+                val resumedDate = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
+                if (resumedDate != currentLocalDate) {
+                    currentLocalDate = resumedDate
+                    cycleTracker.refreshCycleState()
+                }
                 if (storage.isAuthFlowActive()) {
                     storage.setAuthFlowActive(false)
                 }
@@ -293,6 +301,12 @@ fun App(
     LaunchedEffect(sessionState) {
         if (sessionState is SessionState.Onboarding && onboardingStage !is OnboardingStage.Welcome) {
             onboardingStage = resetOnboardingStage(onboardingStage)
+        } else if (sessionState is SessionState.Unlocked) {
+            val nowDate = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
+            if (nowDate != currentLocalDate) {
+                currentLocalDate = nowDate
+                cycleTracker.refreshCycleState()
+            }
         }
     }
     val screenStack = remember { mutableStateListOf<Screen>(Screen.Home) }
@@ -475,6 +489,7 @@ fun App(
                     },
                     permsVersion = permsVersion,
                     onIncrementPermsVersion = { permsVersion++ },
+                    currentLocalDate = currentLocalDate,
                     canGoBack = screenStack.size > 1,
                     onBack = popBackStack
                 )
@@ -535,6 +550,7 @@ fun AppContent(
     onProviderModeChanged: (SyncProviderMode) -> Unit,
     permsVersion: Int = 0,
     onIncrementPermsVersion: () -> Unit = {},
+    currentLocalDate: kotlinx.datetime.LocalDate = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date,
     canGoBack: Boolean,
     onBack: () -> Unit
 ) {
@@ -772,19 +788,17 @@ fun AppContent(
             var hasPlayedRingSweep by remember(state) { mutableStateOf(false) }
             val dashboardComputation by produceState(
                 initialValue = com.bloom.tracker.DashboardComputation.INITIAL,
-                key1 = latestEntries,
-                key2 = birthControl,
-                key3 = partnerPerms
+                keys = arrayOf(latestEntries, birthControl, pregnancyTests, partnerPerms, currentLocalDate)
             ) {
                 value = withContext(Dispatchers.Default) {
-                    val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
                     com.bloom.tracker.computeDashboardSnapshot(
                         entries = latestEntries,
                         birthControl = birthControl,
                         isPartnerView = state.isPartner,
                         partnerPerms = partnerPerms,
-                        today = today,
-                        rustBridge = rustBridge
+                        today = currentLocalDate,
+                        rustBridge = rustBridge,
+                        pregnancyTests = pregnancyTests
                     )
                 }
             }
@@ -1274,7 +1288,12 @@ fun AppContent(
                                                     cycleTracker.deletePregnancyTest(test.date)
                                                 }
                                             },
-                                            defaultLogIntensity = if (isNoBleedDefault) 0 else 3
+                                            defaultLogIntensity = if (isNoBleedDefault) 0 else 3,
+                                            hideFertileLegend = dashboardComputation.suppressesFertility ||
+                                                dashboardComputation.isPausedMode ||
+                                                dashboardComputation.hasActivePositivePregnancy ||
+                                                dashboardComputation.bleedingAnalysis.averageLength > 45 ||
+                                                dashboardComputation.bleedingAnalysis.varianceDays >= 6
                                         )
                                     }
                                 }

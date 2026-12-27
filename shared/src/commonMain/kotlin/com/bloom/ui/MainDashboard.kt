@@ -77,6 +77,9 @@ fun MainDashboard(
 
     val visualState = dashboardComputation.visualState
     val avgLength = dashboardComputation.bleedingAnalysis.averageLength
+    val varianceDays = dashboardComputation.bleedingAnalysis.varianceDays
+    val isIrregular = dashboardComputation.bleedingAnalysis.isIrregular
+    val hideFertilePhase = dashboardComputation.suppressesFertility || avgLength > 45 || varianceDays >= 6
     val cycleStats = dashboardComputation.cycleStats
     val symptomSummary = dashboardComputation.symptomSummary
     val canShowSymptoms = !isPartnerView || partnerPerms.shareSymptomsMoods
@@ -185,12 +188,24 @@ fun MainDashboard(
                     }
                     is DashboardVisualState.ActiveBleeding -> {
                         CyclePhaseVisualizer(
-                            phase = targetVisual.phase,
+                            phase = localizePhaseLabel(targetVisual.phase),
                             currentDay = targetVisual.currentDay,
                             totalDays = targetVisual.totalDays,
+                            hideFertilePhase = hideFertilePhase,
                             animateOnMount = !hasPlayedRingSweep,
                             onInitialSweepStarted = onInitialSweepStarted
                         )
+                    }
+                    is DashboardVisualState.PositivePregnancy -> {
+                        PositivePregnancyCircle(currentDay = targetVisual.currentDay)
+                    }
+                    is DashboardVisualState.PredictionsPaused -> {
+                        DashboardStatusCircle {
+                            DashboardStatusCircleContent(
+                                title = AppStrings.get("predictions_paused_title"),
+                                subtitle = AppStrings.get("predictions_paused_subtitle")
+                            )
+                        }
                     }
                     is DashboardVisualState.NonBleedingSymptomCycle -> {
                         NonBleedingRingContent(
@@ -216,7 +231,8 @@ fun MainDashboard(
         val countdownMsg = resolveCountdownMessage(
             visualState = visualState,
             isPartnerView = isPartnerView,
-            canShowSymptoms = canShowSymptoms
+            canShowSymptoms = canShowSymptoms,
+            varianceDays = varianceDays
         )
 
         // Countdown
@@ -239,6 +255,16 @@ fun MainDashboard(
         }
 
         // Secondary no-bleed day counter & Rayleigh confidence badges (non-bleeding hormonal IUD mode)
+        val symptomStageLegend = (visualState as? DashboardVisualState.NonBleedingSymptomCycle)
+            ?.takeIf { canShowSymptoms && it.summary.episodesTracked > 0 && it.summary.hasPredictedInterval }
+            ?.let { state ->
+                computeSymptomRingSegments(
+                    totalDays = state.summary.estimatedCycleLength,
+                    avgEpisodeDurationDays = state.summary.avgEpisodeDuration.toIntOrNull() ?: 0,
+                    pmsLeadDays = state.summary.pmsLeadDays
+                )
+            }
+            .orEmpty()
         val daysNoBleedBadge = (visualState as? DashboardVisualState.NonBleedingSymptomCycle)
             ?.daysSinceLastBleeding
             ?.takeIf { canShowSymptoms && symptomSummary.episodesTracked > 0 }
@@ -252,12 +278,43 @@ fun MainDashboard(
         val confidenceBadgeText = (visualState as? DashboardVisualState.NonBleedingSymptomCycle)
             ?.takeIf { canShowSymptoms && it.summary.anchorEpisodes >= 3 && it.summary.confidence != "None" }
             ?.let { localizedConfidenceBadge(it.summary.confidence) }
-        if (daysNoBleedBadge != null || unifiedBreakdownText != null || confidenceBadgeText != null) {
+        if (symptomStageLegend.size > 1 || daysNoBleedBadge != null || unifiedBreakdownText != null || confidenceBadgeText != null) {
             Column(
                 modifier = Modifier.padding(bottom = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (symptomStageLegend.size > 1) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        symptomStageLegend.forEach { seg ->
+                            val (dotColor, labelKey) = when (seg.stage) {
+                                SymptomRingStage.SYMPTOM_WINDOW -> Color(0xFF7D5BA6) to "symptom_legend_window"
+                                SymptomRingStage.QUIET_DAYS -> Color(0xFFC8B9DC) to "symptom_legend_quiet"
+                                SymptomRingStage.LEAD_IN_WINDOW -> Color(0xFFB5839A) to "symptom_legend_lead_in"
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor)
+                                )
+                                Text(
+                                    text = AppStrings.get(labelKey),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF573B75),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
                 if (daysNoBleedBadge != null) {
                     Box(
                         modifier = Modifier
@@ -303,6 +360,21 @@ fun MainDashboard(
                         )
                     }
                 }
+            }
+        } else if (visualState is DashboardVisualState.ActiveBleeding && isIrregular) {
+            Box(
+                modifier = Modifier
+                    .padding(bottom = 12.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFFFFF3E0))
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = AppStrings.get("irregular_cycle_badge"),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color(0xFF9A3412),
+                    textAlign = TextAlign.Center
+                )
             }
         } else if (!isPartnerView && visualState is DashboardVisualState.CopperIudMissedPeriod) {
             TextButton(onClick = onOpenHub, modifier = Modifier.padding(bottom = 8.dp)) {
@@ -449,6 +521,8 @@ private fun NonBleedingRingContent(
                 currentDay = summary.currentDayOfSymptomCycle,
                 totalDays = summary.estimatedCycleLength,
                 isSymptomCycleMode = true,
+                symptomEpisodeDays = summary.avgEpisodeDuration.toIntOrNull() ?: 0,
+                pmsLeadDays = summary.pmsLeadDays,
                 showProgressArc = true,
                 animateOnMount = animateOnMount,
                 onInitialSweepStarted = onInitialSweepStarted
@@ -491,6 +565,60 @@ private fun NonBleedingRingContent(
             )
         }
     }
+}
+
+@Composable
+private fun PositivePregnancyCircle(currentDay: Int) {
+    val numberStyle = when {
+        currentDay >= 1000 -> MaterialTheme.typography.headlineLarge
+        currentDay >= 100 -> MaterialTheme.typography.displaySmall
+        else -> MaterialTheme.typography.displayMedium
+    }.copy(fontWeight = FontWeight.Bold)
+    Box(
+        modifier = Modifier
+            .size(224.dp)
+            .clip(CircleShape)
+            .background(Color(0xFFE8F5E9))
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Favorite,
+                contentDescription = null,
+                tint = Color(0xFF2E6B38),
+                modifier = Modifier.size(24.dp)
+            )
+            Text(
+                text = currentDay.toString(),
+                style = numberStyle,
+                color = Color(0xFF1B5E20),
+                maxLines = 1
+            )
+            Text(
+                text = AppStrings.get("pregnancy_paused_title"),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = Color(0xFF2E6B38),
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = AppStrings.get("pregnancy_paused_subtitle"),
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFF2E6B38),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+    }
+}
+
+private fun localizePhaseLabel(phase: String): String = when (phase) {
+    "Hormonal Cycle" -> AppStrings.get("phase_hormonal_cycle")
+    "Mid-Cycle" -> AppStrings.get("phase_mid_cycle")
+    else -> phase
 }
 
 @Composable
@@ -611,14 +739,27 @@ private fun DashboardFallbackCircleContent(targetKey: String, isPartnerView: Boo
 private fun resolveCountdownMessage(
     visualState: DashboardVisualState,
     isPartnerView: Boolean,
-    canShowSymptoms: Boolean
+    canShowSymptoms: Boolean,
+    varianceDays: Int = 0
 ): String = when (visualState) {
     is DashboardVisualState.HiddenByPartner -> "Predictions hidden by partner"
     is DashboardVisualState.Loading -> "Updating predictions..."
+    is DashboardVisualState.PositivePregnancy -> {
+        AppStrings.get("pregnancy_paused_countdown").replace("%d", visualState.currentDay.toString())
+    }
+    is DashboardVisualState.PredictionsPaused -> AppStrings.get("predictions_paused_countdown")
     is DashboardVisualState.UnloggedGap -> AppStrings.get("unlogged_gap_subtitle")
     is DashboardVisualState.ActiveBleeding -> {
         val daysUntil = visualState.totalDays - visualState.currentDay
-        if (daysUntil >= 0) "$daysUntil days until next cycle" else "Period late by ${-daysUntil} days"
+        when {
+            daysUntil >= 0 && varianceDays >= 2 -> {
+                AppStrings.get("countdown_until_range")
+                    .replace("%1d", daysUntil.toString())
+                    .replace("%2d", varianceDays.toString())
+            }
+            daysUntil >= 0 -> "$daysUntil days until next cycle"
+            else -> "Period late by ${-daysUntil} days"
+        }
     }
     is DashboardVisualState.NonBleedingSymptomCycle -> resolveSymptomCountdown(
         summary = visualState.summary,

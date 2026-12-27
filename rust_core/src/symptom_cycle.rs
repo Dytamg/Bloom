@@ -17,6 +17,13 @@ const PRIOR_SIGMA_DAYS: f64 = 6.0;
 const PRIOR_WEIGHT: f64 = 0.25;
 const DEFAULT_PRIOR_DAYS: f64 = 28.5;
 
+pub(crate) struct SymptomRowInput<'a> {
+    pub date: &'a str,
+    pub intensity: i32,
+    pub pain_level: Option<i32>,
+    pub symptoms: Option<&'a str>,
+}
+
 #[derive(Deserialize)]
 struct SymptomEntryRow<'a> {
     #[serde(borrow)]
@@ -145,7 +152,7 @@ fn collect_symptom_tokens(raw: Option<&str>, into: &mut BTreeSet<String>) {
 }
 
 fn record_timeline_row(
-    row: &SymptomEntryRow<'_>,
+    row: &SymptomRowInput<'_>,
     primary_bleed: &mut BTreeSet<Date>,
     spotting: &mut BTreeSet<Date>,
     symptoms: &mut BTreeMap<Date, (i32, BTreeSet<String>)>,
@@ -165,23 +172,12 @@ fn record_timeline_row(
     }
 }
 
-fn parse_timeline(history_json: &str) -> ParsedTimeline {
-    let empty = ParsedTimeline {
-        primary_bleed_dates: Vec::new(),
-        spotting_dates: Vec::new(),
-        symptom_days: Vec::new(),
-    };
-    if history_json.is_empty() || history_json.len() > MAX_JNI_INPUT_BYTES {
-        return empty;
-    }
-    let Ok(rows) = serde_json::from_str::<Vec<SymptomEntryRow<'_>>>(history_json) else {
-        return empty;
-    };
+fn parse_timeline_from_rows(rows: &[SymptomRowInput<'_>]) -> ParsedTimeline {
     let mut primary_bleed = BTreeSet::new();
     let mut spotting = BTreeSet::new();
     let mut symptoms = BTreeMap::new();
     for row in rows {
-        record_timeline_row(&row, &mut primary_bleed, &mut spotting, &mut symptoms);
+        record_timeline_row(row, &mut primary_bleed, &mut spotting, &mut symptoms);
     }
     let symptom_days = symptoms
         .into_iter()
@@ -196,6 +192,13 @@ fn parse_timeline(history_json: &str) -> ParsedTimeline {
         spotting_dates: spotting.into_iter().collect(),
         symptom_days,
     }
+}
+
+fn parse_row_inputs(history_json: &str) -> Vec<SymptomEntryRow<'_>> {
+    if history_json.is_empty() || history_json.len() > MAX_JNI_INPUT_BYTES {
+        return Vec::new();
+    }
+    serde_json::from_str::<Vec<SymptomEntryRow<'_>>>(history_json).unwrap_or_default()
 }
 
 fn cluster_weighted_episodes(days: &[WeightedDay]) -> Vec<SymptomEpisode> {
@@ -484,7 +487,7 @@ struct AnalysisInputs<'a> {
     reference_date: Date,
 }
 
-fn build_analysis_json(inputs: &AnalysisInputs<'_>) -> String {
+fn build_analysis(inputs: &AnalysisInputs<'_>) -> SymptomCycleAnalysis {
     let scan = scan_best_period(
         inputs.unified_anchors,
         normalize_prior_length(inputs.prior_cycle_length),
@@ -508,7 +511,7 @@ fn build_analysis_json(inputs: &AnalysisInputs<'_>) -> String {
     } else {
         inputs.symptom_anchor_eps
     };
-    let result = SymptomCycleAnalysis {
+    SymptomCycleAnalysis {
         episodes_tracked: to_u32_len(inputs.bleed_eps.len() + inputs.all_symptom_eps.len()),
         anchor_episodes: to_u32_len(inputs.unified_anchors.len()),
         bleeding_anchors: to_u32_len(inputs.bleed_eps.len()),
@@ -531,24 +534,19 @@ fn build_analysis_json(inputs: &AnalysisInputs<'_>) -> String {
         rayleigh_z: round_4(scan.z),
         p_value: round_4(scan.p_value),
         confidence,
-    };
-    serde_json::to_string(&result).unwrap_or_default()
+    }
 }
 
-/// Unified hierarchical hybrid cycle engine for hormonal IUD/progestin users.
-/// Combines primary bleeding starts (`intensity >= 2`, weight 2.0), isolated spotting
-/// (`intensity == 1`, weight 0.85), and non-overlapping high-specificity Flow-0 symptom
-/// episodes (shifted by learned PMS lead time) inside a single circular/Rayleigh scan.
+/// Typed internal entry point avoiding JSON re-serialization from `dashboard_metrics`.
 #[must_use]
-pub fn analyze_symptom_cycle_at_date(
-    history_json: &str,
-    _latest_bleeding_date: &str,
+pub(crate) fn analyze_symptom_cycle_rows(
+    rows: &[SymptomRowInput<'_>],
     prior_cycle_length: i32,
     reference_date: Date,
-) -> String {
-    let timeline = parse_timeline(history_json);
+) -> SymptomCycleAnalysis {
+    let timeline = parse_timeline_from_rows(rows);
     if timeline.symptom_days.is_empty() && timeline.spotting_dates.is_empty() {
-        return serde_json::to_string(&SymptomCycleAnalysis::default()).unwrap_or_default();
+        return SymptomCycleAnalysis::default();
     }
 
     let bleed_eps = cluster_dates_as_anchors(&timeline.primary_bleed_dates, PRIMARY_BLEED_WEIGHT);
@@ -573,7 +571,7 @@ pub fn analyze_symptom_cycle_at_date(
     let unified_anchors =
         build_unified_anchors(&bleed_eps, &spotting_eps, &symptom_anchor_eps, pms_lead_days);
 
-    build_analysis_json(&AnalysisInputs {
+    build_analysis(&AnalysisInputs {
         bleed_eps: &bleed_eps,
         symptom_anchor_eps: &symptom_anchor_eps,
         all_symptom_eps: &all_symptom_eps,
@@ -583,6 +581,31 @@ pub fn analyze_symptom_cycle_at_date(
         prior_cycle_length,
         reference_date,
     })
+}
+
+/// Unified hierarchical hybrid cycle engine for hormonal IUD/progestin users.
+/// Combines primary bleeding starts (`intensity >= 2`, weight 2.0), isolated spotting
+/// (`intensity == 1`, weight 0.85), and non-overlapping high-specificity Flow-0 symptom
+/// episodes (shifted by learned PMS lead time) inside a single circular/Rayleigh scan.
+#[must_use]
+pub fn analyze_symptom_cycle_at_date(
+    history_json: &str,
+    _latest_bleeding_date: &str,
+    prior_cycle_length: i32,
+    reference_date: Date,
+) -> String {
+    let raw_rows = parse_row_inputs(history_json);
+    let typed: Vec<SymptomRowInput<'_>> = raw_rows
+        .iter()
+        .map(|r| SymptomRowInput {
+            date: r.date,
+            intensity: r.intensity,
+            pain_level: r.pain_level,
+            symptoms: r.symptoms,
+        })
+        .collect();
+    let result = analyze_symptom_cycle_rows(&typed, prior_cycle_length, reference_date);
+    serde_json::to_string(&result).unwrap_or_default()
 }
 
 #[must_use]

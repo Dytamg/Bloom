@@ -1,3 +1,5 @@
+@file:OptIn(kotlin.time.ExperimentalTime::class)
+
 package com.bloom.tracker
 
 import com.bloom.db.CycleEntry
@@ -26,12 +28,30 @@ import kotlinx.datetime.plus
 data class CyclePredictionResult(
     val expectedPeriodDays: Set<String> = emptySet(),
     val fertileWindow: Set<String> = emptySet(),
-    val currentDayOfCycle: Int = 1
+    val currentDayOfCycle: Int = 1,
+    val estimatedLength: Int = 28,
+    val varianceDays: Int = 0,
+    val isIrregular: Boolean = false
+)
+
+@Serializable
+private data class PredictionEntryWire(
+    val date: String,
+    val intensity: Int,
+    val notes: String? = null
+)
+
+@Serializable
+private data class ContextualPredictionRequestWire(
+    val historyJson: String,
+    val suppressFertility: Boolean = false,
+    val pauseAll: Boolean = false
 )
 
 @Serializable
 data class CyclePrediction(
     val estimated_length_days: Int = 28,
+    val variance_days: Int = 0,
     val is_irregular: Boolean = false
 )
 
@@ -46,7 +66,8 @@ data class SanitizedEntryInput(
 
 data class CycleAnalysis(
     val averageLength: Int,
-    val isIrregular: Boolean
+    val isIrregular: Boolean,
+    val varianceDays: Int = 0
 )
 
 data class DashboardPhaseKey(
@@ -255,22 +276,28 @@ class CycleTracker(
         }
     }
 
-    private fun launchWrite(block: () -> Unit) {
+    private fun launchWrite(refreshAfter: Boolean = false, block: () -> Unit) {
         if (isReadOnlyMode()) return
         coroutineScope.launch(Dispatchers.IO) {
             trackerMutex.withLock {
-                if (!isReadOnlyMode()) block()
+                if (!isReadOnlyMode()) {
+                    block()
+                    if (refreshAfter) {
+                        refreshCycleStateInternal()
+                    }
+                }
             }
         }
     }
 
     /** Persists birth control method, reminder time, and active state on IO. */
-    fun saveBirthControl(type: String, reminderTime: String?, isActive: Boolean) = launchWrite {
-        cycleQueries.setBirthControlWithReminder(type, reminderTime, isActive)
-    }
+    fun saveBirthControl(type: String, reminderTime: String?, isActive: Boolean) =
+        launchWrite(refreshAfter = true) {
+            cycleQueries.setBirthControlWithReminder(type, reminderTime, isActive)
+        }
 
     /** Deletes the stored birth control record on IO. */
-    fun deleteBirthControl() = launchWrite {
+    fun deleteBirthControl() = launchWrite(refreshAfter = true) {
         cycleQueries.deleteBirthControl()
     }
 
@@ -301,7 +328,7 @@ class CycleTracker(
         result: String,
         notes: String? = null,
         existingDate: String? = null
-    ) = launchWrite {
+    ) = launchWrite(refreshAfter = true) {
         cycleQueries.transaction {
             if (existingDate != null && existingDate != date) {
                 cycleQueries.deletePregnancyTestByDate(existingDate)
@@ -311,7 +338,7 @@ class CycleTracker(
     }
 
     /** Deletes a pregnancy test entry by date on IO. */
-    fun deletePregnancyTest(date: String) = launchWrite {
+    fun deletePregnancyTest(date: String) = launchWrite(refreshAfter = true) {
         cycleQueries.deletePregnancyTestByDate(date)
     }
 
@@ -358,10 +385,68 @@ class CycleTracker(
         }
     }
 
+    private fun hasActivePositivePregnancyTest(
+        tests: List<com.bloom.db.PregnancyTest>,
+        history: List<CycleEntry>,
+        today: LocalDate,
+        allowed: Boolean
+    ): Boolean {
+        if (!allowed || tests.isEmpty()) return false
+        val latest = tests
+            .mapNotNull { t -> parseLocalDateOrNull(t.date, stripTime = false)?.let { it to t.result } }
+            .filter { (d, _) -> d <= today }
+            .maxByOrNull { (d, _) -> d }
+            ?: return false
+        val normalized = latest.second.trim().lowercase()
+        if (!normalized.startsWith("positive") && !normalized.startsWith("positivo")) return false
+        val ageDays = latest.first.daysUntil(today)
+        if (ageDays !in 0..280) return false
+        val primaryDates = history.filter { (it.intensity ?: 0) >= 2 }
+            .mapNotNull { parseLocalDateOrNull(it.date, stripTime = false) }
+        val allPositiveDates = history.filter { (it.intensity ?: 0) > 0 }
+            .mapNotNull { parseLocalDateOrNull(it.date, stripTime = false) }
+        val effectiveBleeds = if (primaryDates.isEmpty()) {
+            allPositiveDates
+        } else {
+            allPositiveDates.filter { d ->
+                primaryDates.any { p -> kotlin.math.abs(p.daysUntil(d)) <= 7 }
+            }
+        }
+        return effectiveBleeds.none { it > latest.first }
+    }
+
+    private fun fetchContextualPredictions(history: List<CycleEntry>): CyclePredictionResult {
+        val isPartner = isReadOnlyMode()
+        val perms = rustBridge.getPartnerPermissions()
+        val allowBc = !isPartner || perms.shareBirthControl
+        val allowTests = !isPartner || perms.sharePregnancyTests
+        val birthControl = if (allowBc) cycleQueries.getBirthControl().executeAsOneOrNull() else null
+        val tests = if (allowTests) cycleQueries.selectAllPregnancyTests().executeAsList() else emptyList()
+        val bcClass = classifyBirthControl(birthControl, rustBridge)
+        val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
+        val pauseAll = bcClass.isPausedMode || hasActivePositivePregnancyTest(tests, history, today, allowTests)
+        val historyJson = AppJson.encodeToString(
+            kotlinx.serialization.builtins.ListSerializer(PredictionEntryWire.serializer()),
+            history.map { PredictionEntryWire(it.date, it.intensity ?: 0, it.notes) }
+        )
+        val reqJson = AppJson.encodeToString(
+            ContextualPredictionRequestWire.serializer(),
+            ContextualPredictionRequestWire(
+                historyJson = historyJson,
+                suppressFertility = bcClass.suppressesFertility,
+                pauseAll = pauseAll
+            )
+        )
+        val resultJson = rustBridge.calculateNextCycleContextualJson(reqJson)
+        return runCatching {
+            AppJson.decodeFromString(CyclePredictionResult.serializer(), resultJson)
+        }.getOrDefault(CyclePredictionResult())
+    }
+
     private suspend fun refreshCycleStateInternal() {
         refreshMutex.withLock {
             val history = cycleQueries.selectAllEntries().executeAsList()
-            val predictions = rustBridge.getCyclePredictions(history)
+            val predictions = fetchContextualPredictions(history)
 
             _loggedDates.value = history
                 .filter { (it.intensity ?: 0) > 0 }
@@ -388,7 +473,7 @@ class CycleTracker(
 
         return try {
             val prediction = AppJson.decodeFromString<CyclePrediction>(result)
-            CycleAnalysis(prediction.estimated_length_days, prediction.is_irregular)
+            CycleAnalysis(prediction.estimated_length_days, prediction.is_irregular, prediction.variance_days)
         } catch (_: Exception) {
             CycleAnalysis(28, false)
         }

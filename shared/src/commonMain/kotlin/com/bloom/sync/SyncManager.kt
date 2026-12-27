@@ -867,12 +867,11 @@ class SyncManager(
     }
 
     private fun applyValidatedPayload(payload: SyncPayload): Boolean {
-        val validatedData = SyncPayloadMapper.validatePayloadItems(payload)
         payload.permissions?.let {
             storage.savePartnerPermissionsJson(AppJson.encodeToString(it))
             rustBridge.savePartnerPermissions(it)
         }
-        SyncPayloadMapper.commitPayloadToDatabase(database, payload, validatedData)
+        SyncPayloadMapper.commitSanitizedPayloadToDatabase(database, payload)
         cycleTracker?.refreshCycleState()
         if (payload.lastUpdated > 0L) {
             storage.saveLastSyncTimestamp(payload.lastUpdated)
@@ -950,7 +949,6 @@ class SyncManager(
             _syncWarning.value = "Selected file is not a full owner backup."
             return false
         }
-        if (!SyncPayloadMapper.validatePayloadItemCounts(payload) { _syncWarning.value = it }) return false
         if (!matchesOwnerUserId(payload.ownerUserId)) {
             _syncWarning.value = "Account ID does not match this backup file."
             return false

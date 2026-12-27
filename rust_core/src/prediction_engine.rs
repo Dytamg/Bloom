@@ -90,6 +90,17 @@ fn classify_long_gap(
 pub fn filter_adherence_gaps(raw_lengths: &[u32]) -> Vec<u32> {
     let anchor = compute_anchor(raw_lengths);
     let has_normal = raw_lengths.iter().any(|&x| (18..=45).contains(&x));
+    let oligomenorrhea_count = raw_lengths
+        .iter()
+        .filter(|&&g| (46..=90).contains(&g))
+        .count();
+    if !has_normal && oligomenorrhea_count >= 2 {
+        return raw_lengths
+            .iter()
+            .copied()
+            .filter(|&g| (46..=90).contains(&g))
+            .collect();
+    }
     let mut kept = Vec::with_capacity(raw_lengths.len());
     let mut best_inferred: Option<(u32, f64)> = None;
 
@@ -120,7 +131,8 @@ fn predict_short_history(historical_lengths: &[u32]) -> CyclePrediction {
     let sample_mean = sum / n;
     let posterior =
         (PRIOR_VAR * n * sample_mean + NOISE_VAR * PRIOR_MEAN) / (PRIOR_VAR * n + NOISE_VAR);
-    let estimated = round_to_u32_clamped(posterior, 21.0, 45.0);
+    let upper_clamp = if sample_mean > 45.0 { 90.0 } else { 45.0 };
+    let estimated = round_to_u32_clamped(posterior, 21.0, upper_clamp);
     let max = *historical_lengths.iter().max().unwrap_or(&28);
     let min = *historical_lengths.iter().min().unwrap_or(&28);
     let variance_days = if count == 2 {
@@ -131,7 +143,7 @@ fn predict_short_history(historical_lengths: &[u32]) -> CyclePrediction {
     CyclePrediction {
         estimated_length_days: estimated,
         variance_days,
-        is_irregular: (max - min) > 7,
+        is_irregular: (max - min) > 7 || estimated > 38,
     }
 }
 
@@ -183,7 +195,10 @@ fn predict_long_history(filtered: &[u32]) -> CyclePrediction {
 
     let (median, mad) = compute_median_and_mad(filtered);
     let variance_days = round_to_u32_clamped(mad * 1.4826, 0.0, 7.0);
-    let is_irregular = variance_days >= 6 || dispersion_index > 1.5 || std_dev > 7.0;
+    let is_irregular = variance_days >= 6
+        || dispersion_index > 1.5
+        || std_dev > 7.0
+        || !(21.0..=38.0).contains(&median);
     let ema = compute_winsorized_ema(filtered, median, mad);
 
     let prediction = if is_irregular {
@@ -345,5 +360,18 @@ mod tests {
             "Outlier 85 should be winsorized, got {}",
             pred.estimated_length_days
         );
+    }
+
+    #[test]
+    fn test_repeated_oligomenorrhea_75d_preserved_and_flagged_irregular() {
+        assert_eq!(filter_adherence_gaps(&[75, 75, 75]), vec![75, 75, 75]);
+
+        let pcos_long = predict_irregular_cycle(&[75, 75, 75]);
+        assert_eq!(pcos_long.estimated_length_days, 75);
+        assert!(pcos_long.is_irregular);
+
+        let pcos_short_history = predict_irregular_cycle(&[68, 74]);
+        assert!(pcos_short_history.estimated_length_days > 45);
+        assert!(pcos_short_history.is_irregular);
     }
 }

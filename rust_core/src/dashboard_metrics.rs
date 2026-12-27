@@ -4,9 +4,12 @@ use std::collections::BTreeSet;
 
 use crate::crypto::MAX_JNI_INPUT_BYTES;
 use crate::domain::{
-    calculate_next_cycle_at_date, calculate_phase_internal, PartnerPermissions,
+    calculate_next_cycle_from_dates, calculate_phase_internal,
+    filter_bleeding_dates_ignoring_isolated_spotting, PartnerPermissions,
 };
-use crate::symptom_cycle::{analyze_symptom_cycle_at_date, SymptomCycleAnalysis};
+use crate::symptom_cycle::{
+    analyze_symptom_cycle_rows, SymptomCycleAnalysis, SymptomRowInput,
+};
 
 const CLUSTER_GAP_DAYS: i64 = 7;
 const UNLOGGED_GAP_EXTRA_DAYS: i32 = 14;
@@ -14,6 +17,7 @@ const SYMPTOM_EARLY_TRIGGER_LEAD_DAYS: i32 = 3;
 const COPPER_IUD_MISSED_PERIOD_DAYS: i32 = 7;
 const MIN_VALID_CYCLE_DAYS: i64 = 15;
 const MAX_VALID_CYCLE_DAYS: i64 = 90;
+const MAX_PREGNANCY_DAYS: i64 = 280;
 
 const HORMONAL_AMENORRHEIC_TOKENS: &[&str] = &[
     "hormonal iud",
@@ -30,6 +34,30 @@ const HORMONAL_AMENORRHEIC_TOKENS: &[&str] = &[
     "injection",
     "inyecci",
     "depo",
+];
+
+const PAUSED_MODE_TOKENS: &[&str] = &[
+    "pause",
+    "pausa",
+    "postpartum",
+    "posparto",
+    "breastfeed",
+    "lactancia",
+    "amenorrhea",
+    "amenorrea",
+];
+
+const FERTILITY_SUPPRESSING_TOKENS: &[&str] = &[
+    "pill",
+    "píldora",
+    "pildora",
+    "mini-pill",
+    "minipill",
+    "patch",
+    "parche",
+    "ring",
+    "anillo",
+    "hormonal",
 ];
 
 fn active_normalized_method(bc_type: Option<&str>, is_active: Option<bool>) -> Option<String> {
@@ -72,6 +100,34 @@ pub fn is_amenorrheic_birth_control_internal(
         .any(|token| normalized.contains(token))
 }
 
+#[must_use]
+pub fn is_paused_mode_internal(bc_type: Option<&str>, is_active: Option<bool>) -> bool {
+    let Some(normalized) = active_normalized_method(bc_type, is_active) else {
+        return false;
+    };
+    PAUSED_MODE_TOKENS
+        .iter()
+        .any(|token| normalized.contains(token))
+}
+
+#[must_use]
+pub fn suppresses_fertility_internal(bc_type: Option<&str>, is_active: Option<bool>) -> bool {
+    if is_copper_iud_method_internal(bc_type, is_active) {
+        return false;
+    }
+    if is_amenorrheic_birth_control_internal(bc_type, is_active)
+        || is_paused_mode_internal(bc_type, is_active)
+    {
+        return true;
+    }
+    let Some(normalized) = active_normalized_method(bc_type, is_active) else {
+        return false;
+    };
+    FERTILITY_SUPPRESSING_TOKENS
+        .iter()
+        .any(|token| normalized.contains(token))
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct BirthControlInput {
@@ -81,22 +137,26 @@ pub struct BirthControlInput {
     pub is_active: Option<bool>,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BirthControlClassification {
     pub is_copper_iud: bool,
     pub is_amenorrheic: bool,
+    pub suppresses_fertility: bool,
+    pub is_paused_mode: bool,
 }
 
 #[must_use]
 pub fn classify_birth_control_internal(input_json: &str) -> String {
     let input: BirthControlInput = serde_json::from_str(input_json).unwrap_or_default();
+    let bc_type = input.bc_type.as_deref();
+    let is_active = input.is_active;
     let result = BirthControlClassification {
-        is_copper_iud: is_copper_iud_method_internal(input.bc_type.as_deref(), input.is_active),
-        is_amenorrheic: is_amenorrheic_birth_control_internal(
-            input.bc_type.as_deref(),
-            input.is_active,
-        ),
+        is_copper_iud: is_copper_iud_method_internal(bc_type, is_active),
+        is_amenorrheic: is_amenorrheic_birth_control_internal(bc_type, is_active),
+        suppresses_fertility: suppresses_fertility_internal(bc_type, is_active),
+        is_paused_mode: is_paused_mode_internal(bc_type, is_active),
     };
     serde_json::to_string(&result).unwrap_or_default()
 }
@@ -226,7 +286,7 @@ fn to_u32(len: usize) -> u32 {
 fn compute_cycle_stats_internal(
     entries: &[DashboardEntryInput],
     today: Date,
-) -> (CycleStatsDto, i32) {
+) -> (CycleStatsDto, i32, Vec<Date>) {
     let bleeding_set: BTreeSet<Date> = entries
         .iter()
         .filter(|e| e.intensity > 0)
@@ -239,7 +299,9 @@ fn compute_cycle_stats_internal(
         .filter_map(|e| parse_iso_date(&e.date))
         .collect();
     let primary_dates: Vec<Date> = primary_set.into_iter().collect();
-    let cycle_starts = cluster_starts_by_prev_gap(&sorted_dates);
+    let effective_dates =
+        filter_bleeding_dates_ignoring_isolated_spotting(&primary_dates, &sorted_dates);
+    let cycle_starts = cluster_starts_by_prev_gap(&effective_dates);
     let primary_starts = cluster_starts_by_prev_gap(&primary_dates);
     let latest_start = cycle_starts.last().copied();
     let latest_bleed = sorted_dates.last().copied();
@@ -256,13 +318,13 @@ fn compute_cycle_stats_internal(
         latest_cycle_start_date: latest_start.map(|d| d.to_string()),
         latest_bleeding_date: latest_bleed.map(|d| d.to_string()),
         cycles_tracked: to_u32(cycle_starts.len()),
-        avg_period_duration: compute_avg_duration(&sorted_dates),
+        avg_period_duration: compute_avg_duration(&effective_dates),
         accuracy_status: accuracy_status.to_owned(),
         accuracy_percent: accuracy_percent.to_owned(),
         current_bleeding_day,
         days_since_last_bleeding: latest_bleed.map(|d| days_since_from(d, today)),
     };
-    (stats, trigger_day)
+    (stats, trigger_day, effective_dates)
 }
 
 #[derive(Deserialize)]
@@ -278,7 +340,7 @@ pub fn compute_cycle_stats_json_internal(request_json: &str) -> String {
         return String::new();
     };
     let today = parse_iso_date(&req.today).unwrap_or_else(|| Zoned::now().date());
-    let (stats, _) = compute_cycle_stats_internal(&req.entries, today);
+    let (stats, _, _) = compute_cycle_stats_internal(&req.entries, today);
     serde_json::to_string(&stats).unwrap_or_default()
 }
 
@@ -372,16 +434,33 @@ struct VisualStateInputs<'a> {
     bleeding_avg_length: i32,
     use_symptom_mode: bool,
     is_copper_iud: bool,
+    is_paused_mode: bool,
+    active_pregnancy_day: Option<i32>,
 }
 
-fn resolve_visual_state_internal(inp: &VisualStateInputs<'_>) -> VisualStateDto {
+fn resolve_override_visual_state(inp: &VisualStateInputs<'_>) -> Option<VisualStateDto> {
     if inp.is_partner_view && !inp.share_cycle_phase {
-        return make_visual_state("hidden_by_partner", true);
+        return Some(make_visual_state("hidden_by_partner", true));
+    }
+    if let Some(day) = inp.active_pregnancy_day {
+        let mut s = make_visual_state("positive_pregnancy", inp.is_partner_view);
+        s.current_day = Some(day);
+        return Some(s);
+    }
+    if inp.is_paused_mode {
+        return Some(make_visual_state("predictions_paused", inp.is_partner_view));
     }
     if inp.use_symptom_mode {
         let mut s = make_visual_state("non_bleeding", inp.is_partner_view);
         s.days_since_last_bleeding = inp.stats.days_since_last_bleeding;
-        return s;
+        return Some(s);
+    }
+    None
+}
+
+fn resolve_visual_state_internal(inp: &VisualStateInputs<'_>) -> VisualStateDto {
+    if let Some(override_state) = resolve_override_visual_state(inp) {
+        return override_state;
     }
     if inp.is_copper_iud && inp.stats.latest_cycle_start_date.is_some() {
         let days_late = inp.stats.current_bleeding_day - inp.bleeding_avg_length.clamp(15, 90);
@@ -409,6 +488,13 @@ fn resolve_visual_state_internal(inp: &VisualStateInputs<'_>) -> VisualStateDto 
     )
 }
 
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PregnancyTestInput {
+    pub date: String,
+    pub result: String,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DashboardSnapshotRequest {
@@ -416,23 +502,12 @@ struct DashboardSnapshotRequest {
     #[serde(default)]
     birth_control: Option<BirthControlInput>,
     #[serde(default)]
+    pregnancy_tests: Vec<PregnancyTestInput>,
+    #[serde(default)]
     is_partner_view: bool,
     #[serde(default)]
     permissions: PartnerPermissions,
     today: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct NextCycleWire {
-    #[serde(default = "default_28")]
-    estimated_length: i32,
-    #[serde(default)]
-    is_irregular: bool,
-}
-
-const fn default_28() -> i32 {
-    28
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -440,6 +515,7 @@ const fn default_28() -> i32 {
 #[serde(rename_all = "camelCase")]
 struct DashboardSnapshotResponse {
     average_length: i32,
+    variance_days: u32,
     is_irregular: bool,
     cycle_stats: CycleStatsDto,
     current_phase: String,
@@ -447,21 +523,86 @@ struct DashboardSnapshotResponse {
     symptom_analysis: serde_json::Value,
     is_copper_iud: bool,
     is_amenorrheic: bool,
+    suppresses_fertility: bool,
+    is_paused_mode: bool,
+    has_active_positive_pregnancy: bool,
     visual_state: VisualStateDto,
 }
 
-fn compute_bleeding_avg_and_irregular(entries: &[DashboardEntryInput], today: Date) -> (i32, bool) {
-    let entries_json = serde_json::to_string(entries).unwrap_or_default();
-    let pred_json = calculate_next_cycle_at_date(&entries_json, today);
-    let parsed: NextCycleWire = serde_json::from_str(&pred_json).unwrap_or(NextCycleWire {
-        estimated_length: 28,
-        is_irregular: false,
-    });
-    (parsed.estimated_length.clamp(15, 90), parsed.is_irregular)
+fn is_positive_result(raw: &str) -> bool {
+    let norm = raw.trim().to_lowercase();
+    norm.starts_with("positive") || norm.starts_with("positivo")
+}
+
+fn active_positive_pregnancy_days(
+    tests: &[PregnancyTestInput],
+    effective_bleed_dates: &[Date],
+    today: Date,
+    allowed: bool,
+) -> Option<i32> {
+    if !allowed {
+        return None;
+    }
+    let (latest_date, latest_res) = tests
+        .iter()
+        .filter_map(|t| parse_iso_date(&t.date).map(|d| (d, t.result.as_str())))
+        .filter(|(d, _)| *d <= today)
+        .max_by_key(|(d, _)| *d)?;
+    if !is_positive_result(latest_res) {
+        return None;
+    }
+    let age_days = days_between(latest_date, today);
+    if !(0..=MAX_PREGNANCY_DAYS).contains(&age_days) {
+        return None;
+    }
+    if effective_bleed_dates.iter().any(|&b| b > latest_date) {
+        return None;
+    }
+    i32::try_from(age_days + 1).ok()
+}
+
+fn remap_phase_label(
+    phase: String,
+    use_symptom_mode: bool,
+    suppresses_fertility: bool,
+    is_irregular: bool,
+) -> String {
+    if !use_symptom_mode
+        && suppresses_fertility
+        && matches!(phase.as_str(), "Follicular" | "Ovulation" | "Luteal")
+    {
+        return "Hormonal Cycle".to_owned();
+    }
+    if is_irregular && phase == "Ovulation" {
+        return "Mid-Cycle".to_owned();
+    }
+    phase
 }
 
 fn empty_symptom_analysis_value() -> serde_json::Value {
     serde_json::to_value(SymptomCycleAnalysis::default()).unwrap_or(serde_json::Value::Null)
+}
+
+fn build_symptom_rows(req: &DashboardSnapshotRequest) -> Vec<SymptomRowInput<'_>> {
+    // When flow intensity is withheld from Partner, sync_codec redacts every
+    // bleeding day (2..=5) to 1. Treat those redacted rows as primary bleeds
+    // inside the analyzer so bleeding anchors and PMS lead time match Owner.
+    let promote_redacted_flow = req.is_partner_view
+        && req.permissions.share_cycle_phase
+        && !req.permissions.share_flow_intensity;
+    req.entries
+        .iter()
+        .map(|e| SymptomRowInput {
+            date: &e.date,
+            intensity: if promote_redacted_flow && e.intensity == 1 {
+                2
+            } else {
+                e.intensity
+            },
+            pain_level: e.pain_level,
+            symptoms: e.symptoms.as_deref(),
+        })
+        .collect()
 }
 
 fn resolve_phase_and_symptoms(
@@ -482,15 +623,11 @@ fn resolve_phase_and_symptoms(
     let can_run_symptom = is_amenorrheic
         && (!req.is_partner_view || (req.permissions.share_cycle_phase && include_symptoms));
     let (analysis_val, has_trigger) = if can_run_symptom {
-        let history_json = serde_json::to_string(&req.entries).unwrap_or_default();
-        let bleed_date = stats.latest_bleeding_date.as_deref().unwrap_or("");
-        let out = analyze_symptom_cycle_at_date(&history_json, bleed_date, avg_len, today);
-        let parsed: serde_json::Value =
-            serde_json::from_str(&out).unwrap_or_else(|_| empty_symptom_analysis_value());
-        let trigger = parsed["hasRecentSymptomTrigger"]
-            .as_bool()
-            .unwrap_or(false);
-        (parsed, trigger)
+        let rows = build_symptom_rows(req);
+        let analysis = analyze_symptom_cycle_rows(&rows, avg_len, today);
+        let trigger = analysis.has_recent_symptom_trigger;
+        let val = serde_json::to_value(analysis).unwrap_or_else(|_| empty_symptom_analysis_value());
+        (val, trigger)
     } else {
         (empty_symptom_analysis_value(), false)
     };
@@ -507,23 +644,34 @@ pub fn compute_dashboard_snapshot_internal(request_json: &str) -> String {
         return String::new();
     };
     let today = parse_iso_date(&req.today).unwrap_or_else(|| Zoned::now().date());
-    let (stats, trigger_day) = compute_cycle_stats_internal(&req.entries, today);
-    let (avg_len, is_irregular) = compute_bleeding_avg_and_irregular(&req.entries, today);
+    let (stats, trigger_day, effective_dates) = compute_cycle_stats_internal(&req.entries, today);
+    let (next_cycle, _) = calculate_next_cycle_from_dates(&effective_dates, false, false, today);
+    let avg_len = i32::try_from(next_cycle.estimated_length).unwrap_or(28).clamp(15, 90);
+    let is_irregular = next_cycle.is_irregular;
+    let variance_days = next_cycle.variance_days;
     let bc_type = req.birth_control.as_ref().and_then(|b| b.bc_type.as_deref());
     let bc_active = req.birth_control.as_ref().and_then(|b| b.is_active);
     let is_copper_iud = is_copper_iud_method_internal(bc_type, bc_active);
     let is_amenorrheic = is_amenorrheic_birth_control_internal(bc_type, bc_active);
-    let (phase, symptom_analysis, include_symptoms, has_trigger) =
+    let suppresses_fertility = suppresses_fertility_internal(bc_type, bc_active);
+    let is_paused_mode = is_paused_mode_internal(bc_type, bc_active);
+    let allow_tests = !req.is_partner_view || req.permissions.share_pregnancy_tests;
+    let active_pregnancy_day =
+        active_positive_pregnancy_days(&req.pregnancy_tests, &effective_dates, today, allow_tests);
+    let (raw_phase, symptom_analysis, include_symptoms, has_trigger) =
         resolve_phase_and_symptoms(&req, &stats, avg_len, is_amenorrheic, today);
-    let use_symptom_mode = should_use_symptom_cycle_mode_internal(&SymptomModeInputs {
-        is_amenorrheic,
-        has_latest_cycle_start: stats.latest_cycle_start_date.is_some(),
-        current_bleeding_day: trigger_day,
-        bleeding_avg_length: avg_len,
-        is_partner_view: req.is_partner_view,
-        share_cycle_phase: req.permissions.share_cycle_phase,
-        has_recent_symptom_trigger: has_trigger,
-    });
+    let use_symptom_mode = !is_paused_mode
+        && active_pregnancy_day.is_none()
+        && should_use_symptom_cycle_mode_internal(&SymptomModeInputs {
+            is_amenorrheic,
+            has_latest_cycle_start: stats.latest_cycle_start_date.is_some(),
+            current_bleeding_day: trigger_day,
+            bleeding_avg_length: avg_len,
+            is_partner_view: req.is_partner_view,
+            share_cycle_phase: req.permissions.share_cycle_phase,
+            has_recent_symptom_trigger: has_trigger,
+        });
+    let phase = remap_phase_label(raw_phase, use_symptom_mode, suppresses_fertility, is_irregular);
     let visual_state = resolve_visual_state_internal(&VisualStateInputs {
         is_partner_view: req.is_partner_view,
         share_cycle_phase: req.permissions.share_cycle_phase,
@@ -533,9 +681,12 @@ pub fn compute_dashboard_snapshot_internal(request_json: &str) -> String {
         bleeding_avg_length: avg_len,
         use_symptom_mode,
         is_copper_iud,
+        is_paused_mode,
+        active_pregnancy_day,
     });
     serde_json::to_string(&DashboardSnapshotResponse {
         average_length: avg_len,
+        variance_days,
         is_irregular,
         cycle_stats: stats,
         current_phase: phase,
@@ -547,6 +698,9 @@ pub fn compute_dashboard_snapshot_internal(request_json: &str) -> String {
         },
         is_copper_iud,
         is_amenorrheic,
+        suppresses_fertility,
+        is_paused_mode,
+        has_active_positive_pregnancy: active_pregnancy_day.is_some(),
         visual_state,
     })
     .unwrap_or_default()
@@ -621,5 +775,185 @@ mod tests {
             serde_json::from_str(&compute_dashboard_snapshot_internal(&req)).unwrap();
         assert_eq!(snap["useSymptomCycleMode"], false);
         assert_eq!(snap["symptomAnalysis"]["episodesTracked"], 0);
+    }
+
+    #[test]
+    fn test_partner_with_redacted_flow_preserves_bleeding_anchors_and_lead_time() {
+        let req = serde_json::json!({
+            "today": "2026-04-05",
+            "birthControl": {"type": "Hormonal IUD (Mirena)", "isActive": true},
+            "isPartnerView": true,
+            "permissions": {
+                "share_cycle_phase": true,
+                "share_flow_intensity": false,
+                "share_symptoms_moods": true,
+                "share_birth_control": true
+            },
+            "entries": [
+                {"date": "2026-01-03", "intensity": 0, "painLevel": 4, "symptoms": "Cramps"},
+                {"date": "2026-01-05", "intensity": 1},
+                {"date": "2026-02-01", "intensity": 0, "painLevel": 5, "symptoms": "Cramps"},
+                {"date": "2026-03-02", "intensity": 1},
+                {"date": "2026-04-01", "intensity": 0, "painLevel": 5, "symptoms": "Cramps"}
+            ]
+        })
+        .to_string();
+        let snap: serde_json::Value =
+            serde_json::from_str(&compute_dashboard_snapshot_internal(&req)).unwrap();
+        assert_eq!(snap["useSymptomCycleMode"], true);
+        assert_eq!(snap["visualState"]["kind"], "non_bleeding");
+        assert_eq!(snap["symptomAnalysis"]["bleedingAnchors"], 2);
+        assert_eq!(snap["symptomAnalysis"]["symptomOnlyAnchors"], 2);
+        assert_eq!(snap["symptomAnalysis"]["pmsLeadDays"], 2);
+        assert_eq!(snap["symptomAnalysis"]["confidence"], "High");
+    }
+
+    #[test]
+    fn test_hormonal_contraceptives_and_pause_mode_classification() {
+        let cases = [
+            ("Combined Oral Pill", Some(true), false, true, false),
+            ("Mini-Pill", Some(true), false, true, false),
+            ("Contraceptive Patch", Some(true), false, true, false),
+            ("Vaginal Ring", Some(true), false, true, false),
+            ("Hormonal IUD (Mirena/Liletta)", Some(true), true, true, false),
+            ("Arm Implant", Some(true), true, true, false),
+            ("Contraceptive Injection", Some(true), true, true, false),
+            (
+                "Pause Predictions (Postpartum / Amenorrhea)",
+                Some(true),
+                false,
+                true,
+                true,
+            ),
+            ("Copper IUD", Some(true), false, false, false),
+            ("Barrier Methods", Some(true), false, false, false),
+            ("None", Some(true), false, false, false),
+            ("Combined Oral Pill", Some(false), false, false, false),
+        ];
+        for (bc_type, is_active, exp_amen, exp_supp, exp_pause) in cases {
+            let req = serde_json::json!({"type": bc_type, "isActive": is_active}).to_string();
+            let out: serde_json::Value =
+                serde_json::from_str(&classify_birth_control_internal(&req)).unwrap();
+            assert_eq!(out["isAmenorrheic"], exp_amen, "{bc_type} isAmenorrheic");
+            assert_eq!(
+                out["suppressesFertility"], exp_supp,
+                "{bc_type} suppressesFertility"
+            );
+            assert_eq!(out["isPausedMode"], exp_pause, "{bc_type} isPausedMode");
+        }
+    }
+
+    #[test]
+    fn test_positive_pregnancy_test_pauses_alerts_until_negative_or_subsequent_bleed() {
+        let base_entries = serde_json::json!([
+            {"date": "2026-01-01", "intensity": 3},
+            {"date": "2026-01-29", "intensity": 3}
+        ]);
+        let req_pos = serde_json::json!({
+            "today": "2026-03-19",
+            "birthControl": {"type": "Copper IUD", "isActive": true},
+            "isPartnerView": false,
+            "permissions": {},
+            "entries": base_entries,
+            "pregnancyTests": [{"date": "2026-03-05", "result": "Positive"}]
+        })
+        .to_string();
+        let snap_pos: serde_json::Value =
+            serde_json::from_str(&compute_dashboard_snapshot_internal(&req_pos)).unwrap();
+        assert_eq!(snap_pos["visualState"]["kind"], "positive_pregnancy");
+        assert_eq!(snap_pos["visualState"]["currentDay"], 15);
+        assert_eq!(snap_pos["hasActivePositivePregnancy"], true);
+
+        let req_neg = serde_json::json!({
+            "today": "2026-03-19",
+            "birthControl": {"type": "Copper IUD", "isActive": true},
+            "isPartnerView": false,
+            "permissions": {},
+            "entries": base_entries,
+            "pregnancyTests": [
+                {"date": "2026-03-05", "result": "Positive"},
+                {"date": "2026-03-10", "result": "Negative"}
+            ]
+        })
+        .to_string();
+        let snap_neg: serde_json::Value =
+            serde_json::from_str(&compute_dashboard_snapshot_internal(&req_neg)).unwrap();
+        assert_eq!(snap_neg["visualState"]["kind"], "copper_iud_missed");
+        assert_eq!(snap_neg["hasActivePositivePregnancy"], false);
+
+        let req_bleed = serde_json::json!({
+            "today": "2026-03-19",
+            "birthControl": {"type": "Copper IUD", "isActive": true},
+            "isPartnerView": false,
+            "permissions": {},
+            "entries": [
+                {"date": "2026-01-01", "intensity": 3},
+                {"date": "2026-01-29", "intensity": 3},
+                {"date": "2026-03-15", "intensity": 3}
+            ],
+            "pregnancyTests": [{"date": "2026-03-05", "result": "Positive"}]
+        })
+        .to_string();
+        let snap_bleed: serde_json::Value =
+            serde_json::from_str(&compute_dashboard_snapshot_internal(&req_bleed)).unwrap();
+        assert_eq!(snap_bleed["visualState"]["kind"], "active_bleeding");
+        assert_eq!(snap_bleed["hasActivePositivePregnancy"], false);
+
+        let req_partner_hidden = serde_json::json!({
+            "today": "2026-03-19",
+            "birthControl": {"type": "Copper IUD", "isActive": true},
+            "isPartnerView": true,
+            "permissions": {"share_cycle_phase": true, "share_pregnancy_tests": false},
+            "entries": base_entries,
+            "pregnancyTests": [{"date": "2026-03-05", "result": "Positive"}]
+        })
+        .to_string();
+        let snap_partner: serde_json::Value =
+            serde_json::from_str(&compute_dashboard_snapshot_internal(&req_partner_hidden))
+                .unwrap();
+        assert_eq!(snap_partner["visualState"]["kind"], "copper_iud_missed");
+        assert_eq!(snap_partner["hasActivePositivePregnancy"], false);
+    }
+
+    #[test]
+    fn test_pause_mode_returns_predictions_paused_visual_state() {
+        let req = serde_json::json!({
+            "today": "2026-03-19",
+            "birthControl": {"type": "Pause Predictions (Postpartum / Amenorrhea)", "isActive": true},
+            "isPartnerView": false,
+            "permissions": {},
+            "entries": [
+                {"date": "2026-01-01", "intensity": 3},
+                {"date": "2026-01-29", "intensity": 3}
+            ]
+        })
+        .to_string();
+        let snap: serde_json::Value =
+            serde_json::from_str(&compute_dashboard_snapshot_internal(&req)).unwrap();
+        assert_eq!(snap["isPausedMode"], true);
+        assert_eq!(snap["suppressesFertility"], true);
+        assert_eq!(snap["visualState"]["kind"], "predictions_paused");
+    }
+
+    #[test]
+    fn test_chc_pill_maps_ovulation_phase_label_to_hormonal_cycle_and_exposes_variance() {
+        let req = serde_json::json!({
+            "today": "2026-03-11",
+            "birthControl": {"type": "Combined Oral Pill", "isActive": true},
+            "isPartnerView": false,
+            "permissions": {},
+            "entries": [
+                {"date": "2026-01-01", "intensity": 3},
+                {"date": "2026-01-29", "intensity": 3},
+                {"date": "2026-02-26", "intensity": 3}
+            ]
+        })
+        .to_string();
+        let snap: serde_json::Value =
+            serde_json::from_str(&compute_dashboard_snapshot_internal(&req)).unwrap();
+        assert_eq!(snap["suppressesFertility"], true);
+        assert_eq!(snap["currentPhase"], "Hormonal Cycle");
+        assert_eq!(snap["visualState"]["phase"], "Hormonal Cycle");
+        assert!(snap["varianceDays"].as_u64().is_some());
     }
 }

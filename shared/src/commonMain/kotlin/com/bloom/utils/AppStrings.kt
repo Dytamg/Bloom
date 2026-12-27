@@ -208,7 +208,21 @@ object AppStrings {
         "confidence_high" to "High",
         "confidence_moderate" to "Moderate",
         "confidence_low" to "Low",
-        "unified_cycle_breakdown" to "%1d bleeding · %2d symptom-only"
+        "unified_cycle_breakdown" to "%1d bleeding · %2d symptom-only",
+        "symptom_legend_window" to "Symptoms",
+        "symptom_legend_quiet" to "Quiet days",
+        "symptom_legend_lead_in" to "Lead-in",
+        "pregnancy_paused_title" to "Positive Test",
+        "pregnancy_paused_subtitle" to "Cycle alerts paused",
+        "pregnancy_paused_countdown" to "Day %d since positive test — cycle alerts paused",
+        "predictions_paused_title" to "Predictions Paused",
+        "predictions_paused_subtitle" to "Non-cycle tracking mode active",
+        "predictions_paused_countdown" to "Cycle predictions paused — symptoms still logged",
+        "countdown_until_range" to "~%1d ± %2d days until next cycle",
+        "irregular_cycle_badge" to "Irregular cycle pattern",
+        "phase_hormonal_cycle" to "Hormonal Cycle",
+        "phase_mid_cycle" to "Mid-Cycle",
+        "paused_mode_hub_note" to "Predictions, fertile windows, and late-period alerts are paused during postpartum recovery, breastfeeding, or amenorrhea."
     )
 
     private val es = mapOf(
@@ -418,7 +432,21 @@ object AppStrings {
         "confidence_high" to "Alta",
         "confidence_moderate" to "Moderada",
         "confidence_low" to "Baja",
-        "unified_cycle_breakdown" to "%1d con sangrado · %2d solo síntomas"
+        "unified_cycle_breakdown" to "%1d con sangrado · %2d solo síntomas",
+        "symptom_legend_window" to "Síntomas",
+        "symptom_legend_quiet" to "Días tranquilos",
+        "symptom_legend_lead_in" to "Previos",
+        "pregnancy_paused_title" to "Prueba positiva",
+        "pregnancy_paused_subtitle" to "Alertas en pausa",
+        "pregnancy_paused_countdown" to "Día %d desde prueba positiva — alertas en pausa",
+        "predictions_paused_title" to "Predicciones pausadas",
+        "predictions_paused_subtitle" to "Modo sin ciclo activo",
+        "predictions_paused_countdown" to "Predicciones en pausa — tus registros continúan",
+        "countdown_until_range" to "~%1d ± %2d días para el próximo ciclo",
+        "irregular_cycle_badge" to "Patrón de ciclo irregular",
+        "phase_hormonal_cycle" to "Ciclo hormonal",
+        "phase_mid_cycle" to "Mitad del ciclo",
+        "paused_mode_hub_note" to "Las predicciones, ventanas fértiles y alertas de retraso están en pausa durante posparto, lactancia o amenorrea."
     )
 
     private val fr = mapOf(
@@ -628,7 +656,21 @@ object AppStrings {
         "confidence_high" to "Élevée",
         "confidence_moderate" to "Modérée",
         "confidence_low" to "Faible",
-        "unified_cycle_breakdown" to "%1d avec saignements · %2d symptômes seuls"
+        "unified_cycle_breakdown" to "%1d avec saignements · %2d symptômes seuls",
+        "symptom_legend_window" to "Symptômes",
+        "symptom_legend_quiet" to "Jours calmes",
+        "symptom_legend_lead_in" to "Annonce",
+        "pregnancy_paused_title" to "Test positif",
+        "pregnancy_paused_subtitle" to "Alertes en pause",
+        "pregnancy_paused_countdown" to "Jour %d depuis le test positif — alertes en pause",
+        "predictions_paused_title" to "Prédictions en pause",
+        "predictions_paused_subtitle" to "Mode hors cycle actif",
+        "predictions_paused_countdown" to "Prédictions en pause — suivi maintenu",
+        "countdown_until_range" to "~%1d ± %2d jours avant le prochain cycle",
+        "irregular_cycle_badge" to "Cycle irrégulier détecté",
+        "phase_hormonal_cycle" to "Cycle hormonal",
+        "phase_mid_cycle" to "Milieu de cycle",
+        "paused_mode_hub_note" to "Les prédictions, fenêtres fertiles et alertes de retard sont en pause pendant le post-partum, l'allaitement ou l'aménorrhée."
     )
 
     private val pt = mapOf(
@@ -838,7 +880,21 @@ object AppStrings {
         "confidence_high" to "Alta",
         "confidence_moderate" to "Moderada",
         "confidence_low" to "Baixa",
-        "unified_cycle_breakdown" to "%1d com sangramento · %2d só sintomas"
+        "unified_cycle_breakdown" to "%1d com sangramento · %2d só sintomas",
+        "symptom_legend_window" to "Sintomas",
+        "symptom_legend_quiet" to "Dias calmos",
+        "symptom_legend_lead_in" to "Prévios",
+        "pregnancy_paused_title" to "Teste positivo",
+        "pregnancy_paused_subtitle" to "Alertas em pausa",
+        "pregnancy_paused_countdown" to "Dia %d desde o teste positivo — alertas em pausa",
+        "predictions_paused_title" to "Previsões pausadas",
+        "predictions_paused_subtitle" to "Modo sem ciclo ativo",
+        "predictions_paused_countdown" to "Previsões pausadas — registros continuam",
+        "countdown_until_range" to "~%1d ± %2d dias para o próximo ciclo",
+        "irregular_cycle_badge" to "Padrão de ciclo irregular",
+        "phase_hormonal_cycle" to "Ciclo hormonal",
+        "phase_mid_cycle" to "Meio do ciclo",
+        "paused_mode_hub_note" to "Previsões, janelas férteis e alertas de atraso ficam pausados no pós-parto, amamentação ou amenorreia."
     )
 
     private val de = mapOf(
@@ -1037,7 +1093,21 @@ object AppStrings {
         "confidence_high" to "Hoch",
         "confidence_moderate" to "Mittel",
         "confidence_low" to "Gering",
-        "unified_cycle_breakdown" to "%1d mit Blutung · %2d nur Symptome"
+        "unified_cycle_breakdown" to "%1d mit Blutung · %2d nur Symptome",
+        "symptom_legend_window" to "Symptome",
+        "symptom_legend_quiet" to "Ruhige Tage",
+        "symptom_legend_lead_in" to "Vorphase",
+        "pregnancy_paused_title" to "Positiver Test",
+        "pregnancy_paused_subtitle" to "Zykluswarnungen pausiert",
+        "pregnancy_paused_countdown" to "Tag %d seit positivem Test — Warnungen pausiert",
+        "predictions_paused_title" to "Vorhersagen pausiert",
+        "predictions_paused_subtitle" to "Modus ohne Zyklus aktiv",
+        "predictions_paused_countdown" to "Vorhersagen pausiert — Einträge bleiben aktiv",
+        "countdown_until_range" to "~%1d ± %2d Tage bis zum nächsten Zyklus",
+        "irregular_cycle_badge" to "Unregelmäßiges Zyklusmuster",
+        "phase_hormonal_cycle" to "Hormonzyklus",
+        "phase_mid_cycle" to "Zyklusmitte",
+        "paused_mode_hub_note" to "Vorhersagen, fruchtbare Fenster und Verspätungswarnungen sind während Wochenbett, Stillzeit oder Amenorrhoe pausiert."
     )
 
     private val it = mapOf(
@@ -1236,7 +1306,21 @@ object AppStrings {
         "confidence_high" to "Alta",
         "confidence_moderate" to "Moderata",
         "confidence_low" to "Bassa",
-        "unified_cycle_breakdown" to "%1d con sanguinamento · %2d solo sintomi"
+        "unified_cycle_breakdown" to "%1d con sanguinamento · %2d solo sintomi",
+        "symptom_legend_window" to "Sintomi",
+        "symptom_legend_quiet" to "Giorni calmi",
+        "symptom_legend_lead_in" to "Pre-sintomi",
+        "pregnancy_paused_title" to "Test positivo",
+        "pregnancy_paused_subtitle" to "Avvisi in pausa",
+        "pregnancy_paused_countdown" to "Giorno %d dal test positivo — avvisi in pausa",
+        "predictions_paused_title" to "Previsioni in pausa",
+        "predictions_paused_subtitle" to "Modalità senza ciclo attiva",
+        "predictions_paused_countdown" to "Previsioni in pausa — registrazioni attive",
+        "countdown_until_range" to "~%1d ± %2d giorni al prossimo ciclo",
+        "irregular_cycle_badge" to "Ciclo irregolare rilevato",
+        "phase_hormonal_cycle" to "Ciclo ormonale",
+        "phase_mid_cycle" to "Metà ciclo",
+        "paused_mode_hub_note" to "Previsioni, finestre fertili e avvisi di ritardo sono in pausa durante post-parto, allattamento o amenorrea."
     )
 
     private val ru = mapOf(
@@ -1435,7 +1519,21 @@ object AppStrings {
         "confidence_high" to "Высокая",
         "confidence_moderate" to "Средняя",
         "confidence_low" to "Низкая",
-        "unified_cycle_breakdown" to "%1d с кровотечением · %2d только симптомы"
+        "unified_cycle_breakdown" to "%1d с кровотечением · %2d только симптомы",
+        "symptom_legend_window" to "Симптомы",
+        "symptom_legend_quiet" to "Спокойные дни",
+        "symptom_legend_lead_in" to "Предвестники",
+        "pregnancy_paused_title" to "Положительный тест",
+        "pregnancy_paused_subtitle" to "Оповещения на паузе",
+        "pregnancy_paused_countdown" to "День %d после положительного теста — оповещения на паузе",
+        "predictions_paused_title" to "Прогнозы на паузе",
+        "predictions_paused_subtitle" to "Режим без цикла активен",
+        "predictions_paused_countdown" to "Прогнозы приостановлены — дневник работает",
+        "countdown_until_range" to "~%1d ± %2d дн. до следующего цикла",
+        "irregular_cycle_badge" to "Нерегулярный цикл",
+        "phase_hormonal_cycle" to "Гормональный цикл",
+        "phase_mid_cycle" to "Середина цикла",
+        "paused_mode_hub_note" to "Прогнозы, фертильные окна и предупреждения о задержке приостановлены на время послеродового периода, лактации или аменореи."
     )
 
     private val hi = mapOf(
@@ -1634,7 +1732,21 @@ object AppStrings {
         "confidence_high" to "उच्च",
         "confidence_moderate" to "मध्यम",
         "confidence_low" to "कम",
-        "unified_cycle_breakdown" to "%1d रक्तस्राव · %2d केवल लक्षण"
+        "unified_cycle_breakdown" to "%1d रक्तस्राव · %2d केवल लक्षण",
+        "symptom_legend_window" to "लक्षण",
+        "symptom_legend_quiet" to "शांत दिन",
+        "symptom_legend_lead_in" to "पूर्व-संकेत",
+        "pregnancy_paused_title" to "पॉज़िटिव टेस्ट",
+        "pregnancy_paused_subtitle" to "चक्र अलर्ट रुके हैं",
+        "pregnancy_paused_countdown" to "पॉज़िटिव टेस्ट के बाद दिन %d — अलर्ट रुके हैं",
+        "predictions_paused_title" to "अनुमान रोके गए",
+        "predictions_paused_subtitle" to "गैर-चक्र मोड सक्रिय",
+        "predictions_paused_countdown" to "चक्र अनुमान रोके गए — लॉगिंग चालू है",
+        "countdown_until_range" to "अगले चक्र में ~%1d ± %2d दिन",
+        "irregular_cycle_badge" to "अनियमित चक्र पैटर्न",
+        "phase_hormonal_cycle" to "हार्मोनल चक्र",
+        "phase_mid_cycle" to "मध्य चक्र",
+        "paused_mode_hub_note" to "प्रसवोत्तर, स्तनपान या एमिनोरिया के दौरान अनुमान, फर्टाइल विंडो और देर के अलर्ट रोक दिए जाते हैं।"
     )
 
     private val ar = mapOf(
@@ -1833,7 +1945,21 @@ object AppStrings {
         "confidence_high" to "عالية",
         "confidence_moderate" to "متوسطة",
         "confidence_low" to "منخفضة",
-        "unified_cycle_breakdown" to "%1d مع نزيف · %2d أعراض فقط"
+        "unified_cycle_breakdown" to "%1d مع نزيف · %2d أعراض فقط",
+        "symptom_legend_window" to "الأعراض",
+        "symptom_legend_quiet" to "أيام هادئة",
+        "symptom_legend_lead_in" to "تمهيد",
+        "pregnancy_paused_title" to "نتيجة إيجابية",
+        "pregnancy_paused_subtitle" to "تنبيهات الدورة متوقفة",
+        "pregnancy_paused_countdown" to "اليوم %d منذ الاختبار الإيجابي — التنبيهات متوقفة",
+        "predictions_paused_title" to "التوقعات متوقفة",
+        "predictions_paused_subtitle" to "وضع عدم احتساب الدورة نشط",
+        "predictions_paused_countdown" to "التوقعات متوقفة — يمكنك متابعة التسجيل",
+        "countdown_until_range" to "~%1d ± %2d يومًا حتى الدورة التالية",
+        "irregular_cycle_badge" to "نمط دورة غير منتظم",
+        "phase_hormonal_cycle" to "دورة هرمونية",
+        "phase_mid_cycle" to "منتصف الدورة",
+        "paused_mode_hub_note" to "يتم إيقاف التوقعات وفترات الخصوبة وتنبيهات التأخر مؤقتًا خلال فترة ما بعد الولادة أو الرضاعة أو انقطاع الطمث."
     )
 
     private val ja = mapOf(
@@ -2032,7 +2158,21 @@ object AppStrings {
         "confidence_high" to "高",
         "confidence_moderate" to "中",
         "confidence_low" to "低",
-        "unified_cycle_breakdown" to "出血 %1d · 症状のみ %2d"
+        "unified_cycle_breakdown" to "出血 %1d · 症状のみ %2d",
+        "symptom_legend_window" to "症状",
+        "symptom_legend_quiet" to "落ち着いた日",
+        "symptom_legend_lead_in" to "前触れ",
+        "pregnancy_paused_title" to "陽性反応",
+        "pregnancy_paused_subtitle" to "周期アラート停止中",
+        "pregnancy_paused_countdown" to "陽性確認から%d日目 — アラート停止中",
+        "predictions_paused_title" to "予測を一時停止中",
+        "predictions_paused_subtitle" to "非周期モードが有効",
+        "predictions_paused_countdown" to "周期予測を停止中 — 記録は継続可能",
+        "countdown_until_range" to "次の周期まで約%1d ± %2d日",
+        "irregular_cycle_badge" to "不規則な周期パターン",
+        "phase_hormonal_cycle" to "ホルモン周期",
+        "phase_mid_cycle" to "周期の中頃",
+        "paused_mode_hub_note" to "産後・授乳中・無月経の期間は、予測・妊娠可能期間・遅れアラートを一時停止します。"
     )
 
     private val zh = mapOf(
@@ -2231,7 +2371,21 @@ object AppStrings {
         "confidence_high" to "高",
         "confidence_moderate" to "中等",
         "confidence_low" to "较低",
-        "unified_cycle_breakdown" to "%1d 次出血 · %2d 次仅症状"
+        "unified_cycle_breakdown" to "%1d 次出血 · %2d 次仅症状",
+        "symptom_legend_window" to "症状期",
+        "symptom_legend_quiet" to "平稳期",
+        "symptom_legend_lead_in" to "前兆期",
+        "pregnancy_paused_title" to "检测呈阳性",
+        "pregnancy_paused_subtitle" to "周期提醒已暂停",
+        "pregnancy_paused_countdown" to "阳性检测第 %d 天 — 提醒已暂停",
+        "predictions_paused_title" to "预测已暂停",
+        "predictions_paused_subtitle" to "非周期模式已开启",
+        "predictions_paused_countdown" to "周期预测已暂停 — 仍可记录症状",
+        "countdown_until_range" to "距下次周期约 %1d ± %2d 天",
+        "irregular_cycle_badge" to "周期规律不稳定",
+        "phase_hormonal_cycle" to "激素周期",
+        "phase_mid_cycle" to "周期中期",
+        "paused_mode_hub_note" to "在产后恢复、哺乳期或闭经期间，系统将暂停周期预测、易孕期及延迟提醒。"
     )
 
     private val translations = mapOf(

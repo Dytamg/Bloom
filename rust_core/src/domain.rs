@@ -1,8 +1,6 @@
-use base64::{engine::general_purpose, Engine as _};
 use jiff::{civil::Date, ToSpan, Zoned};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
-use zeroize::Zeroizing;
 
 use crate::prediction_engine;
 
@@ -154,27 +152,6 @@ pub struct SyncReminder {
     pub is_active: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub struct SyncPayload {
-    #[serde(rename = "lastUpdated", alias = "last_updated")]
-    pub last_updated: i64,
-    #[serde(rename = "birthControl", alias = "birth_control", default)]
-    pub birth_control: Option<SyncBirthControl>,
-    #[serde(default)]
-    pub entries: Vec<SyncEntry>,
-    #[serde(default)]
-    pub reminders: Vec<SyncReminder>,
-    #[serde(rename = "pregnancyTests", alias = "pregnancy_tests", default)]
-    pub pregnancy_tests: Vec<SyncPregnancyTest>,
-    #[serde(
-        rename = "partnerPermissions",
-        alias = "partner_permissions",
-        deserialize_with = "deserialize_permissions",
-        default
-    )]
-    pub partner_permissions: Option<PartnerPermissions>,
-}
-
 pub(crate) fn parse_iso_date(s: &str) -> Option<Date> {
     if s.len() != 10 {
         return None;
@@ -314,12 +291,13 @@ pub fn extract_cycle_starts_and_lengths(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct NextCycleResult {
-    expected_period_days: Vec<String>,
-    fertile_window: Vec<String>,
-    current_day_of_cycle: i64,
-    estimated_length: u32,
-    is_irregular: bool,
+pub struct NextCycleResult {
+    pub expected_period_days: Vec<String>,
+    pub fertile_window: Vec<String>,
+    pub current_day_of_cycle: i64,
+    pub estimated_length: u32,
+    pub variance_days: u32,
+    pub is_irregular: bool,
 }
 
 impl Default for NextCycleResult {
@@ -329,6 +307,7 @@ impl Default for NextCycleResult {
             fertile_window: Vec::new(),
             current_day_of_cycle: 1,
             estimated_length: 28,
+            variance_days: 0,
             is_irregular: false,
         }
     }
@@ -341,7 +320,28 @@ struct BleedingRow<'a> {
     intensity: i32,
 }
 
-/// Parses, filters (`intensity > 0`), sorts ascending, and deduplicates bleeding dates from JSON.
+/// Drops isolated spotting (`intensity == 1`) that is more than 7 days away from every primary bleed (`>= 2`).
+/// When `primary_dates` is empty (e.g., Partner redacted-flow mode where all bleeds are `1`), keeps all positive dates.
+#[must_use]
+pub(crate) fn filter_bleeding_dates_ignoring_isolated_spotting(
+    primary_dates: &[Date],
+    all_positive_dates: &[Date],
+) -> Vec<Date> {
+    if primary_dates.is_empty() {
+        return all_positive_dates.to_vec();
+    }
+    all_positive_dates
+        .iter()
+        .copied()
+        .filter(|&d| {
+            primary_dates
+                .iter()
+                .any(|&p| days_between(p, d).abs() <= 7)
+        })
+        .collect()
+}
+
+/// Parses, filters isolated spotting, sorts ascending, and deduplicates bleeding dates from JSON.
 fn parse_sorted_bleeding_dates(history_json: &str) -> Vec<Date> {
     if history_json.is_empty() || history_json.len() > crate::crypto::MAX_JNI_INPUT_BYTES {
         return Vec::new();
@@ -349,14 +349,24 @@ fn parse_sorted_bleeding_dates(history_json: &str) -> Vec<Date> {
     let Ok(rows) = serde_json::from_str::<Vec<BleedingRow<'_>>>(history_json) else {
         return Vec::new();
     };
-    let mut dates: Vec<Date> = rows
-        .into_iter()
-        .filter(|r| r.intensity > 0)
-        .filter_map(|r| parse_iso_date(r.date))
-        .collect();
-    dates.sort_unstable();
-    dates.dedup();
-    dates
+    let mut primary = Vec::new();
+    let mut all_positive = Vec::new();
+    for row in rows {
+        if row.intensity <= 0 {
+            continue;
+        }
+        if let Some(date) = parse_iso_date(row.date) {
+            all_positive.push(date);
+            if row.intensity >= 2 {
+                primary.push(date);
+            }
+        }
+    }
+    primary.sort_unstable();
+    primary.dedup();
+    all_positive.sort_unstable();
+    all_positive.dedup();
+    filter_bleeding_dates_ignoring_isolated_spotting(&primary, &all_positive)
 }
 
 /// Advances `first_projected_start` into the upcoming cycle when `days_elapsed` exceeds `estimated_length + 14`.
@@ -444,34 +454,96 @@ pub fn analyze_cycle_history_internal(dates_csv: &str) -> String {
     serde_json::to_string(&prediction).unwrap_or_default()
 }
 
-/// Calculates next-cycle predictions relative to an explicit `reference_date`.
+/// Computes next-cycle windows directly from sorted, deduplicated bleeding dates.
 #[must_use]
-pub fn calculate_next_cycle_at_date(history_json: &str, reference_date: Date) -> String {
-    let dates = parse_sorted_bleeding_dates(history_json);
-    let (cycle_starts, lengths, avg_period_days) = extract_cycle_starts_and_lengths(&dates);
+pub(crate) fn calculate_next_cycle_from_dates(
+    dates: &[Date],
+    suppress_fertility: bool,
+    pause_all: bool,
+    reference_date: Date,
+) -> (NextCycleResult, prediction_engine::CyclePrediction) {
+    let (cycle_starts, lengths, avg_period_days) = extract_cycle_starts_and_lengths(dates);
+    let prediction = prediction_engine::predict_irregular_cycle(&lengths);
     let Some(&latest_start) = cycle_starts.last() else {
-        return serde_json::to_string(&NextCycleResult::default()).unwrap_or_default();
+        return (NextCycleResult::default(), prediction);
     };
 
-    let prediction = prediction_engine::predict_irregular_cycle(&lengths);
-    let estimated_length = prediction.estimated_length_days.clamp(21, 60);
+    let estimated_length = prediction.estimated_length_days.clamp(18, 90);
     let current_day = (days_between(latest_start, reference_date) + 1).max(1);
-    let Some(first_projected_start) =
+    let (expected_period_days, fertile_window) = if pause_all {
+        (Vec::new(), Vec::new())
+    } else if let Some(first_projected_start) =
         compute_first_projected_start(latest_start, reference_date, i64::from(estimated_length))
-    else {
-        return serde_json::to_string(&NextCycleResult::default()).unwrap_or_default();
+    {
+        let (expected, fertile) = build_projected_windows(
+            first_projected_start,
+            estimated_length,
+            avg_period_days,
+            &prediction,
+        );
+        let hide_fertile =
+            suppress_fertility || estimated_length > 45 || prediction.variance_days >= 6;
+        (expected, if hide_fertile { Vec::new() } else { fertile })
+    } else {
+        (Vec::new(), Vec::new())
     };
-    let (expected_period_days, fertile_window) =
-        build_projected_windows(first_projected_start, estimated_length, avg_period_days, &prediction);
 
     let res = NextCycleResult {
         expected_period_days,
         fertile_window,
         current_day_of_cycle: current_day,
         estimated_length,
+        variance_days: prediction.variance_days,
         is_irregular: prediction.is_irregular,
     };
+    (res, prediction)
+}
+
+/// Calculates next-cycle predictions relative to an explicit `reference_date`, with contraception/pause gating.
+#[must_use]
+pub fn calculate_next_cycle_contextual_at_date(
+    history_json: &str,
+    suppress_fertility: bool,
+    pause_all: bool,
+    reference_date: Date,
+) -> String {
+    let dates = parse_sorted_bleeding_dates(history_json);
+    let (res, _) =
+        calculate_next_cycle_from_dates(&dates, suppress_fertility, pause_all, reference_date);
     serde_json::to_string(&res).unwrap_or_default()
+}
+
+/// Calculates next-cycle predictions relative to an explicit `reference_date`.
+#[must_use]
+pub fn calculate_next_cycle_at_date(history_json: &str, reference_date: Date) -> String {
+    calculate_next_cycle_contextual_at_date(history_json, false, false, reference_date)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextualNextCycleRequest {
+    #[serde(default)]
+    history_json: String,
+    #[serde(default)]
+    suppress_fertility: bool,
+    #[serde(default)]
+    pause_all: bool,
+}
+
+#[must_use]
+pub fn calculate_next_cycle_contextual_native_internal(request_json: &str) -> String {
+    if request_json.is_empty() || request_json.len() > crate::crypto::MAX_JNI_INPUT_BYTES {
+        return serde_json::to_string(&NextCycleResult::default()).unwrap_or_default();
+    }
+    let Ok(req) = serde_json::from_str::<ContextualNextCycleRequest>(request_json) else {
+        return serde_json::to_string(&NextCycleResult::default()).unwrap_or_default();
+    };
+    calculate_next_cycle_contextual_at_date(
+        &req.history_json,
+        req.suppress_fertility,
+        req.pause_all,
+        Zoned::now().date(),
+    )
 }
 
 #[must_use]
@@ -479,112 +551,15 @@ pub fn calculate_next_cycle_native_internal(history_json: &str) -> String {
     calculate_next_cycle_at_date(history_json, Zoned::now().date())
 }
 
-/// Filters and redacts cycle entries according to the active `PartnerPermissions`.
-fn filter_entries_for_partner(entries_json: &str, perms: PartnerPermissions) -> Vec<SyncEntry> {
-    let can_share_any = perms.share_cycle_phase
-        || perms.share_flow_intensity
-        || perms.share_symptoms_moods
-        || perms.share_sexual_activity
-        || perms.share_notes;
-    if !can_share_any {
-        return Vec::new();
-    }
-    let raw_entries: Vec<SyncEntry> = serde_json::from_str(entries_json).unwrap_or_default();
-    raw_entries
-        .into_iter()
-        .map(|mut e| {
-            if !perms.share_flow_intensity {
-                e.intensity = 0;
-            }
-            if !perms.share_symptoms_moods {
-                e.symptoms = None;
-                e.pain_level = None;
-            }
-            if !perms.share_notes {
-                e.notes = None;
-            }
-            if !perms.share_sexual_activity {
-                e.sexual_relations = None;
-            }
-            e
-        })
-        .collect()
-}
-
-fn parse_gated_json<T: DeserializeOwned>(allowed: bool, raw: Option<&Zeroizing<String>>) -> Option<T> {
-    if !allowed {
-        return None;
-    }
-    raw.and_then(|s| serde_json::from_str(s).ok())
-}
-
-fn parse_gated_vec<T: DeserializeOwned>(allowed: bool, raw: Option<&Zeroizing<String>>) -> Vec<T> {
-    if !allowed {
-        return Vec::new();
-    }
-    raw.and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or_default()
-}
-
-fn decode_and_encrypt_payload(
-    payload: &SyncPayload,
-    partner_id: &str,
-    shared_key_base64: &str,
-) -> Vec<u8> {
-    let Ok(serialized) = serde_json::to_string(payload) else {
-        return Vec::new();
-    };
-    let json_str = Zeroizing::new(serialized);
-    let Ok(raw_key) = general_purpose::STANDARD.decode(shared_key_base64) else {
-        return Vec::new();
-    };
-    let key_vec = Zeroizing::new(raw_key);
-    if key_vec.len() != 32 {
-        return Vec::new();
-    }
-    crate::crypto::encrypt_data(&json_str, partner_id, &key_vec)
-}
-
-#[must_use]
-pub fn generate_filtered_payload_with_extras_internal(
-    last_updated: i64,
-    birth_control_json: Option<String>,
-    entries_json: String,
-    reminders_json: Option<String>,
-    pregnancy_tests_json: Option<String>,
-    partner_id: &str,
-    shared_key_base64: &str,
-) -> Vec<u8> {
-    let entries_json = Zeroizing::new(entries_json);
-    let birth_control_json = birth_control_json.map(Zeroizing::new);
-    let reminders_json = reminders_json.map(Zeroizing::new);
-    let pregnancy_tests_json = pregnancy_tests_json.map(Zeroizing::new);
-
-    if entries_json.len() > crate::crypto::MAX_JNI_INPUT_BYTES
-        || partner_id.len() > 256
-        || shared_key_base64.len() > 256
-    {
-        return Vec::new();
-    }
-
-    let perms = get_partner_permissions_internal();
-    let payload = SyncPayload {
-        last_updated,
-        birth_control: parse_gated_json(perms.share_birth_control, birth_control_json.as_ref()),
-        entries: filter_entries_for_partner(&entries_json, perms),
-        reminders: parse_gated_vec(perms.share_reminders, reminders_json.as_ref()),
-        pregnancy_tests: parse_gated_vec(perms.share_pregnancy_tests, pregnancy_tests_json.as_ref()),
-        partner_permissions: Some(perms),
-    };
-
-    decode_and_encrypt_payload(&payload, partner_id, shared_key_base64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::{decrypt_payload_internal, generate_random_key_internal};
+    use crate::crypto::{
+        decrypt_from_sync_internal, encrypt_for_sync_internal, generate_random_key_internal,
+    };
+    use crate::sync_codec::{build_partner_payload_internal, FullSyncPayload};
     use crate::tests::TEST_MUTEX;
+    use base64::{engine::general_purpose, Engine as _};
     use jiff::civil::date;
 
     #[test]
@@ -822,53 +797,58 @@ mod tests {
 
     #[test]
     fn test_deserialize_permissions_bitmask_object_and_defaults() {
-        let bitmask_json = r#"{"lastUpdated":1,"partnerPermissions":33}"#;
-        let p_bit: SyncPayload = serde_json::from_str(bitmask_json).unwrap();
-        let perms = p_bit.partner_permissions.unwrap();
+        let bitmask_json = r#"{"lastUpdated":1,"permissions":33}"#;
+        let p_bit: FullSyncPayload = serde_json::from_str(bitmask_json).unwrap();
+        let perms = p_bit.permissions.unwrap();
         assert!(perms.share_cycle_phase);
         assert!(perms.share_pregnancy_tests);
         assert!(!perms.share_notes);
         assert!(!perms.share_reminders);
 
-        let extended_mask_json = r#"{"lastUpdated":1,"partnerPermissions":192}"#;
-        let p_ext: SyncPayload = serde_json::from_str(extended_mask_json).unwrap();
-        let ext = p_ext.partner_permissions.unwrap();
+        let extended_mask_json = r#"{"lastUpdated":1,"permissions":192}"#;
+        let p_ext: FullSyncPayload = serde_json::from_str(extended_mask_json).unwrap();
+        let ext = p_ext.permissions.unwrap();
         assert!(ext.share_notes);
         assert!(ext.share_reminders);
         assert!(!ext.share_cycle_phase);
 
-        let obj_json = r#"{"lastUpdated":1,"partnerPermissions":{"shareCyclePhase":true}}"#;
-        let p_obj: SyncPayload = serde_json::from_str(obj_json).unwrap();
-        let obj = p_obj.partner_permissions.unwrap();
+        let obj_json = r#"{"lastUpdated":1,"permissions":{"shareCyclePhase":true}}"#;
+        let p_obj: FullSyncPayload = serde_json::from_str(obj_json).unwrap();
+        let obj = p_obj.permissions.unwrap();
         assert!(obj.share_cycle_phase);
         assert!(!obj.share_notes);
         assert!(!obj.share_reminders);
 
-        let null_json = r#"{"lastUpdated":1,"partnerPermissions":null}"#;
-        let p_null: SyncPayload = serde_json::from_str(null_json).unwrap();
-        assert!(p_null.partner_permissions.is_none());
+        let null_json = r#"{"lastUpdated":1,"permissions":null}"#;
+        let p_null: FullSyncPayload = serde_json::from_str(null_json).unwrap();
+        assert!(p_null.permissions.is_none());
     }
 
-    fn decrypt_filtered_with_perms(perms: PartnerPermissions) -> SyncPayload {
-        save_partner_permissions_internal(perms);
+    fn decrypt_filtered_with_perms(perms: PartnerPermissions) -> FullSyncPayload {
         let key = generate_random_key_internal();
         let key_b64 = general_purpose::STANDARD.encode(&*key);
-        let bc_json = r#"{"type":"IUD","isActive":true}"#;
-        let entries_json = r#"[{"date":"2026-01-01","intensity":4,"notes":"private diary","symptoms":"Cramps","painLevel":6,"sexualRelations":"protected"}]"#;
-        let reminders_json = r#"[{"type":"Pill","frequency":"daily","isActive":true}]"#;
-        let tests_json = r#"[{"date":"2026-01-20","result":"Negative"}]"#;
+        let req_json = serde_json::json!({
+            "lastUpdated": 999,
+            "payloadVersion": 1,
+            "permissions": perms,
+            "birthControl": {"type": "IUD", "isActive": true},
+            "entries": [{
+                "date": "2026-01-01",
+                "intensity": 4,
+                "notes": "private diary",
+                "symptoms": "Cramps",
+                "painLevel": 6,
+                "sexualRelations": "protected"
+            }],
+            "reminders": [{"type": "Pill", "frequency": "daily", "isActive": true}],
+            "pregnancyTests": [{"date": "2026-01-20", "result": "Negative"}]
+        })
+        .to_string();
 
-        let encrypted = generate_filtered_payload_with_extras_internal(
-            999,
-            Some(bc_json.to_string()),
-            entries_json.to_string(),
-            Some(reminders_json.to_string()),
-            Some(tests_json.to_string()),
-            "partner_x",
-            &key_b64,
-        );
-        assert_ne!(encrypted, Vec::<u8>::new());
-        let decrypted = decrypt_payload_internal(&encrypted, "partner_x", &key).unwrap();
+        let payload_json = build_partner_payload_internal(&req_json);
+        assert_ne!(payload_json, "");
+        let encrypted = encrypt_for_sync_internal(&payload_json, &key_b64).unwrap();
+        let decrypted = decrypt_from_sync_internal(&encrypted, &key_b64).unwrap();
         serde_json::from_str(&decrypted).unwrap()
     }
 
@@ -887,18 +867,25 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(phase_payload.entries.len(), 1);
-        assert_eq!(phase_payload.entries[0].intensity, 0);
+        assert_eq!(phase_payload.entries[0].intensity, 1);
         assert!(phase_payload.entries[0].notes.is_none());
         assert!(phase_payload.entries[0].symptoms.is_none());
         assert!(phase_payload.entries[0].pain_level.is_none());
         assert!(phase_payload.entries[0].sexual_relations.is_none());
 
-        let flow_payload = decrypt_filtered_with_perms(PartnerPermissions {
+        let flow_only_payload = decrypt_filtered_with_perms(PartnerPermissions {
             share_flow_intensity: true,
             ..Default::default()
         });
-        assert_eq!(flow_payload.entries[0].intensity, 4);
-        assert!(flow_payload.entries[0].notes.is_none());
+        assert_eq!(flow_only_payload.entries, Vec::new());
+
+        let phase_and_flow_payload = decrypt_filtered_with_perms(PartnerPermissions {
+            share_cycle_phase: true,
+            share_flow_intensity: true,
+            ..Default::default()
+        });
+        assert_eq!(phase_and_flow_payload.entries[0].intensity, 4);
+        assert!(phase_and_flow_payload.entries[0].notes.is_none());
 
         let sex_payload = decrypt_filtered_with_perms(PartnerPermissions {
             share_sexual_activity: true,
@@ -971,5 +958,79 @@ mod tests {
         assert!(notes_rem_payload.entries[0].symptoms.is_none());
         assert!(notes_rem_payload.entries[0].pain_level.is_none());
         assert_eq!(notes_rem_payload.reminders.len(), 1);
+    }
+
+    #[test]
+    fn test_pcos_75_day_cycle_not_truncated_to_60() {
+        let history_json = r#"[
+            {"date":"2025-01-01","intensity":3},
+            {"date":"2025-03-17","intensity":3},
+            {"date":"2025-05-31","intensity":3},
+            {"date":"2025-08-14","intensity":3}
+        ]"#;
+        let res_json = calculate_next_cycle_at_date(history_json, date(2025, 8, 20));
+        let parsed: serde_json::Value = serde_json::from_str(&res_json).unwrap();
+        let est = parsed["estimatedLength"].as_u64().unwrap();
+        assert!((70..=80).contains(&est), "Expected 70..=80, got {est}");
+        assert_eq!(parsed["isIrregular"], true);
+        assert_eq!(parsed["fertileWindow"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn test_isolated_mid_cycle_spotting_does_not_split_regular_cycle() {
+        let history_json = r#"[
+            {"date":"2026-01-01","intensity":3},
+            {"date":"2026-01-04","intensity":1},
+            {"date":"2026-01-29","intensity":3},
+            {"date":"2026-02-12","intensity":1},
+            {"date":"2026-02-26","intensity":3}
+        ]"#;
+        let res_json = calculate_next_cycle_at_date(history_json, date(2026, 3, 5));
+        let parsed: serde_json::Value = serde_json::from_str(&res_json).unwrap();
+        assert_eq!(parsed["estimatedLength"], 28);
+        assert_eq!(parsed["isIrregular"], false);
+        assert_eq!(parsed["currentDayOfCycle"], 8);
+
+        // Partner redacted-flow fallback: when all bleeding rows are intensity == 1, keep them all.
+        let redacted_json = r#"[
+            {"date":"2026-01-01","intensity":1},
+            {"date":"2026-01-29","intensity":1},
+            {"date":"2026-02-26","intensity":1}
+        ]"#;
+        let redacted_res = calculate_next_cycle_at_date(redacted_json, date(2026, 3, 5));
+        let redacted_parsed: serde_json::Value = serde_json::from_str(&redacted_res).unwrap();
+        assert_eq!(redacted_parsed["estimatedLength"], 28);
+        assert_eq!(redacted_parsed["currentDayOfCycle"], 8);
+    }
+
+    #[test]
+    fn test_contextual_next_cycle_suppresses_fertility_or_pauses_all() {
+        let history_json = r#"[
+            {"date":"2026-01-01","intensity":3},
+            {"date":"2026-01-29","intensity":3},
+            {"date":"2026-02-26","intensity":3}
+        ]"#;
+        let suppressed = calculate_next_cycle_contextual_at_date(
+            history_json,
+            true,
+            false,
+            date(2026, 3, 5),
+        );
+        let suppressed_val: serde_json::Value = serde_json::from_str(&suppressed).unwrap();
+        assert_ne!(
+            suppressed_val["expectedPeriodDays"].as_array().unwrap().as_slice(),
+            &[] as &[serde_json::Value]
+        );
+        assert_eq!(suppressed_val["fertileWindow"], serde_json::json!([]));
+
+        let paused = calculate_next_cycle_contextual_at_date(
+            history_json,
+            false,
+            true,
+            date(2026, 3, 5),
+        );
+        let paused_val: serde_json::Value = serde_json::from_str(&paused).unwrap();
+        assert_eq!(paused_val["expectedPeriodDays"], serde_json::json!([]));
+        assert_eq!(paused_val["fertileWindow"], serde_json::json!([]));
     }
 }

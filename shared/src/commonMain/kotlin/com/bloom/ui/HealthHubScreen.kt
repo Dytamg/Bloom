@@ -186,7 +186,8 @@ val bcOptions = listOf(
     BCOption("patch", "Contraceptive Patch", "Hormonal", "Releases hormones through the skin to prevent ovulation.", "91%", listOf("Skin irritation", "Breast tenderness", "Headaches", "Nausea"), "Weekly", "Estrogen + Progestin", true),
     BCOption("ring", "Vaginal Ring", "Hormonal", "Flexible ring that releases estrogen and progestin.", "91%", listOf("Vaginal irritation", "Headaches", "Nausea", "Breast tenderness"), "Monthly", "Estrogen + Progestin", true),
     BCOption("shot", "Contraceptive Injection", "Hormonal", "Prevents ovulation via progestin injection.", "94%", listOf("Weight gain", "Irregular bleeding", "Headaches", "Nervousness"), "Every 3 Months", "Progestin-only", false),
-    BCOption("barriers", "Barrier Methods", "Non-Hormonal", "Physically blocks sperm (Condoms, Diaphragms).", "82%", listOf("Latex allergy", "Reduced spontaneity"), "On-demand", "Non-Hormonal", false)
+    BCOption("barriers", "Barrier Methods", "Non-Hormonal", "Physically blocks sperm (Condoms, Diaphragms).", "82%", listOf("Latex allergy", "Reduced spontaneity"), "On-demand", "Non-Hormonal", false),
+    BCOption("pause-predictions", "Pause Predictions (Postpartum / Amenorrhea)", "Non-Cycle Mode", "Pauses period, fertile, and late-cycle alerts during postpartum, breastfeeding, or amenorrhea.", "--", emptyList(), "Paused", "Non-Hormonal", false)
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -275,7 +276,14 @@ fun BirthControlTab(
                                 Text(recommendation, style = MaterialTheme.typography.bodyMedium, color = Color.DarkGray)
                             }
                         }
-                        if (com.bloom.tracker.isCopperIudMethod(activeBc)) {
+                        if (com.bloom.tracker.isPausedPredictionsMode(activeBc)) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = AppStrings.get("paused_mode_hub_note"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF573B75)
+                            )
+                        } else if (com.bloom.tracker.isCopperIudMethod(activeBc)) {
                             Spacer(Modifier.height(10.dp))
                             Text(
                                 text = AppStrings.get("copper_iud_safety_note"),

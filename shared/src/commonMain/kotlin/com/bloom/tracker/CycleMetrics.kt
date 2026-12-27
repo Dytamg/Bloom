@@ -2,6 +2,7 @@ package com.bloom.tracker
 
 import com.bloom.db.BirthControl
 import com.bloom.db.CycleEntry
+import com.bloom.db.PregnancyTest
 import com.bloom.ffi.RustBridge
 import com.bloom.sync.PartnerPermissions
 import com.bloom.utils.AppJson
@@ -147,6 +148,9 @@ sealed class DashboardVisualState(val transitionKey: String) {
         val daysSinceLastBleeding: Int?
     ) : DashboardVisualState("copper_iud_missed")
 
+    data class PositivePregnancy(val currentDay: Int) : DashboardVisualState("positive_pregnancy")
+    data object PredictionsPaused : DashboardVisualState("predictions_paused")
+
     data class Empty(val isPartnerView: Boolean) : DashboardVisualState("empty_$isPartnerView")
     data object AwaitingPeriod : DashboardVisualState("awaiting_period")
     data object UnloggedGap : DashboardVisualState("unlogged_gap")
@@ -160,7 +164,10 @@ data class DashboardComputation(
     val currentPhase: String,
     val useSymptomCycleMode: Boolean,
     val symptomSummary: SymptomCycleSummary,
-    val visualState: DashboardVisualState
+    val visualState: DashboardVisualState,
+    val suppressesFertility: Boolean = false,
+    val isPausedMode: Boolean = false,
+    val hasActivePositivePregnancy: Boolean = false
 ) {
     companion object {
         val INITIAL = DashboardComputation(
@@ -179,9 +186,17 @@ data class DashboardComputation(
 private data class BirthControlInputWire(val type: String? = null, val isActive: Boolean? = null)
 
 @Serializable
-private data class BirthControlClassificationWire(
+internal data class BirthControlClassificationWire(
     val isCopperIud: Boolean = false,
-    val isAmenorrheic: Boolean = false
+    val isAmenorrheic: Boolean = false,
+    val suppressesFertility: Boolean = false,
+    val isPausedMode: Boolean = false
+)
+
+@Serializable
+private data class PregnancyTestWire(
+    val date: String,
+    val result: String
 )
 
 @Serializable
@@ -225,6 +240,7 @@ private data class VisualStateWire(
 private data class DashboardSnapshotRequestWire(
     val entries: List<DashboardEntryWire>,
     val birthControl: BirthControlInputWire? = null,
+    val pregnancyTests: List<PregnancyTestWire> = emptyList(),
     val isPartnerView: Boolean = false,
     val permissions: PartnerPermissions = PartnerPermissions(),
     val today: String
@@ -233,6 +249,7 @@ private data class DashboardSnapshotRequestWire(
 @Serializable
 private data class DashboardSnapshotResponseWire(
     val averageLength: Int = 28,
+    val varianceDays: Int = 0,
     val isIrregular: Boolean = false,
     val cycleStats: CycleStatsWire = CycleStatsWire(),
     val currentPhase: String = "Hidden",
@@ -240,6 +257,9 @@ private data class DashboardSnapshotResponseWire(
     val symptomAnalysis: SymptomCycleAnalysisResult = SymptomCycleAnalysisResult(),
     val isCopperIud: Boolean = false,
     val isAmenorrheic: Boolean = false,
+    val suppressesFertility: Boolean = false,
+    val isPausedMode: Boolean = false,
+    val hasActivePositivePregnancy: Boolean = false,
     val visualState: VisualStateWire = VisualStateWire()
 )
 
@@ -290,19 +310,24 @@ private fun VisualStateWire.toVisualState(symptomSummary: SymptomCycleSummary): 
             daysLate = daysLate ?: 0,
             daysSinceLastBleeding = daysSinceLastBleeding
         )
+        "positive_pregnancy" -> DashboardVisualState.PositivePregnancy(currentDay = currentDay ?: 1)
+        "predictions_paused" -> DashboardVisualState.PredictionsPaused
         "awaiting_period" -> DashboardVisualState.AwaitingPeriod
         "unlogged_gap" -> DashboardVisualState.UnloggedGap
         "not_shared" -> DashboardVisualState.NotShared(isPartnerView)
         else -> DashboardVisualState.Empty(isPartnerView)
     }
 
-private fun classifyBirthControl(birthControl: BirthControl?): BirthControlClassificationWire {
+internal fun classifyBirthControl(
+    birthControl: BirthControl?,
+    rustBridge: RustBridge = metricsBridge
+): BirthControlClassificationWire {
     if (birthControl == null) return BirthControlClassificationWire()
     val input = AppJson.encodeToString(
         BirthControlInputWire.serializer(),
         BirthControlInputWire(birthControl.type, birthControl.isActive)
     )
-    val raw = metricsBridge.classifyBirthControlJson(input)
+    val raw = rustBridge.classifyBirthControlJson(input)
     if (raw.isEmpty()) return BirthControlClassificationWire()
     return runCatching {
         AppJson.decodeFromString(BirthControlClassificationWire.serializer(), raw)
@@ -321,6 +346,14 @@ fun isCopperIudMethod(birthControl: BirthControl?): Boolean =
  */
 fun isAmenorrheicBirthControl(birthControl: BirthControl?): Boolean =
     classifyBirthControl(birthControl).isAmenorrheic
+
+/** Returns true for hormonal contraceptives or paused modes where fertile windows must be hidden. */
+fun suppressesFertilityWindow(birthControl: BirthControl?): Boolean =
+    classifyBirthControl(birthControl).suppressesFertility
+
+/** Returns true when the user selected a non-cycle Pause Predictions mode. */
+fun isPausedPredictionsMode(birthControl: BirthControl?): Boolean =
+    classifyBirthControl(birthControl).isPausedMode
 
 /** Computes bleeding-cycle summary statistics via the Rust core. */
 fun computeCycleStats(entries: List<CycleEntry>, today: LocalDate): CycleStats {
@@ -342,13 +375,15 @@ fun computeDashboardSnapshot(
     isPartnerView: Boolean,
     partnerPerms: PartnerPermissions,
     today: LocalDate,
-    rustBridge: RustBridge = metricsBridge
+    rustBridge: RustBridge = metricsBridge,
+    pregnancyTests: List<PregnancyTest> = emptyList()
 ): DashboardComputation {
     val req = AppJson.encodeToString(
         DashboardSnapshotRequestWire.serializer(),
         DashboardSnapshotRequestWire(
             entries = entries.map { it.toDashboardWire() },
             birthControl = birthControl?.let { BirthControlInputWire(it.type, it.isActive) },
+            pregnancyTests = pregnancyTests.map { PregnancyTestWire(it.date, it.result) },
             isPartnerView = isPartnerView,
             permissions = partnerPerms,
             today = today.toString()
@@ -369,12 +404,15 @@ fun computeDashboardSnapshot(
     }
     return DashboardComputation(
         isLoading = false,
-        bleedingAnalysis = CycleAnalysis(snap.averageLength, snap.isIrregular),
+        bleedingAnalysis = CycleAnalysis(snap.averageLength, snap.isIrregular, snap.varianceDays),
         cycleStats = snap.cycleStats.toCycleStats(),
         currentPhase = snap.currentPhase,
         useSymptomCycleMode = snap.useSymptomCycleMode,
         symptomSummary = symptomSummary,
-        visualState = snap.visualState.toVisualState(symptomSummary)
+        visualState = snap.visualState.toVisualState(symptomSummary),
+        suppressesFertility = snap.suppressesFertility,
+        isPausedMode = snap.isPausedMode,
+        hasActivePositivePregnancy = snap.hasActivePositivePregnancy
     )
 }
 

@@ -121,26 +121,32 @@ pub(crate) mod tests {
         let key = generate_random_key_internal();
         let key_b64 = general_purpose::STANDARD.encode(&*key);
 
-        let bc_json = r#"{"type":"Pill","isActive":true}"#;
-        let entries_json = r#"[{"date":"2026-01-01","intensity":5,"notes":"secret notes","symptoms":"cramps","painLevel":4,"sexualRelations":"yes"}]"#;
+        let req_json = serde_json::json!({
+            "lastUpdated": 100,
+            "payloadVersion": 1,
+            "permissions": perms,
+            "birthControl": {"type": "Pill", "isActive": true},
+            "entries": [{
+                "date": "2026-01-01",
+                "intensity": 5,
+                "notes": "secret notes",
+                "symptoms": "cramps",
+                "painLevel": 4,
+                "sexualRelations": "yes"
+            }]
+        })
+        .to_string();
 
-        let filtered_bytes = generate_filtered_payload_with_extras_internal(
-            100,
-            Some(bc_json.to_string()),
-            entries_json.to_string(),
-            None,
-            None,
-            "partner1",
-            &key_b64,
-        );
-        assert_ne!(filtered_bytes, Vec::<u8>::new());
+        let filtered_json = build_partner_payload_internal(&req_json);
+        assert_ne!(filtered_json, "");
 
-        let decrypted_json = decrypt_payload_internal(&filtered_bytes, "partner1", &key).unwrap();
-        let payload: SyncPayload = serde_json::from_str(&decrypted_json).unwrap();
+        let encrypted = encrypt_for_sync_internal(&filtered_json, &key_b64).unwrap();
+        let decrypted_json = decrypt_from_sync_internal(&encrypted, &key_b64).unwrap();
+        let payload: FullSyncPayload = serde_json::from_str(&decrypted_json).unwrap();
 
         assert!(payload.birth_control.is_some());
         assert_eq!(payload.entries.len(), 1);
-        assert_eq!(payload.entries[0].intensity, 0);
+        assert_eq!(payload.entries[0].intensity, 1);
         assert!(payload.entries[0].notes.is_none());
         assert!(payload.entries[0].symptoms.is_none());
         assert!(payload.entries[0].pain_level.is_none());

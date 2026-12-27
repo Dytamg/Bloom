@@ -533,4 +533,131 @@ class CycleMetricsTest {
         assertFalse(partnerNoSymptoms.useSymptomCycleMode)
         assertEquals(0, partnerNoSymptoms.symptomSummary.episodesTracked)
     }
+
+    @Test
+    fun testComputeSymptomRingSegmentsOnlyUsesLoggedDataAndLearnedLead() {
+        val noDuration = com.bloom.ui.computeSymptomRingSegments(totalDays = 28, avgEpisodeDurationDays = 0, pmsLeadDays = 2)
+        assertTrue(noDuration.isEmpty())
+
+        val twoStages = com.bloom.ui.computeSymptomRingSegments(totalDays = 28, avgEpisodeDurationDays = 3, pmsLeadDays = 0)
+        assertEquals(2, twoStages.size)
+        assertEquals(com.bloom.ui.SymptomRingStage.SYMPTOM_WINDOW, twoStages[0].stage)
+        assertEquals(0f, twoStages[0].startDay)
+        assertEquals(3f, twoStages[0].endDay)
+        assertEquals(com.bloom.ui.SymptomRingStage.QUIET_DAYS, twoStages[1].stage)
+        assertEquals(3f, twoStages[1].startDay)
+        assertEquals(28f, twoStages[1].endDay)
+
+        val threeStages = com.bloom.ui.computeSymptomRingSegments(totalDays = 28, avgEpisodeDurationDays = 2, pmsLeadDays = 3)
+        assertEquals(3, threeStages.size)
+        assertEquals(com.bloom.ui.SymptomRingStage.SYMPTOM_WINDOW, threeStages[0].stage)
+        assertEquals(2f, threeStages[0].endDay)
+        assertEquals(com.bloom.ui.SymptomRingStage.QUIET_DAYS, threeStages[1].stage)
+        assertEquals(25f, threeStages[1].endDay)
+        assertEquals(com.bloom.ui.SymptomRingStage.LEAD_IN_WINDOW, threeStages[2].stage)
+        assertEquals(25f, threeStages[2].startDay)
+        assertEquals(28f, threeStages[2].endDay)
+
+        // When remaining days are too short, lead-in is clamped so segments never overlap or collapse
+        val tight = com.bloom.ui.computeSymptomRingSegments(totalDays = 5, avgEpisodeDurationDays = 3, pmsLeadDays = 4)
+        assertEquals(3, tight.size)
+        assertEquals(3f, tight[0].endDay)
+        assertEquals(4f, tight[1].endDay)
+        assertEquals(4f, tight[2].startDay)
+        assertEquals(5f, tight[2].endDay)
+    }
+
+    @Test
+    fun testEdgeCases_chcSuppressesFertile_positivePregnancyPauses_pauseMode_andPcos75() {
+        val bridge = RustBridge()
+        assertTrue(RustBridge.isLoaded)
+        val regularEntries = listOf(
+            entry(1, "2026-01-01", intensity = 3),
+            entry(2, "2026-01-29", intensity = 3),
+            entry(3, "2026-02-26", intensity = 3)
+        )
+
+        // 1. Combined Oral Pill hides fertile window and remaps Ovulation -> Hormonal Cycle
+        val pillSnap = computeDashboardSnapshot(
+            entries = regularEntries,
+            birthControl = bc("Combined Oral Pill"),
+            isPartnerView = false,
+            partnerPerms = com.bloom.sync.PartnerPermissions(),
+            today = LocalDate.parse("2026-03-11"),
+            rustBridge = bridge
+        )
+        assertTrue(pillSnap.suppressesFertility)
+        assertFalse(pillSnap.isPausedMode)
+        assertEquals("Hormonal Cycle", pillSnap.currentPhase)
+        assertTrue(pillSnap.visualState is DashboardVisualState.ActiveBleeding)
+        assertEquals("Hormonal Cycle", (pillSnap.visualState as DashboardVisualState.ActiveBleeding).phase)
+
+        val pillPredJson = bridge.calculateNextCycleContextualJson(
+            """{"historyJson":"[{\"date\":\"2026-01-01\",\"intensity\":3},{\"date\":\"2026-01-29\",\"intensity\":3},{\"date\":\"2026-02-26\",\"intensity\":3}]","suppressFertility":true,"pauseAll":false}"""
+        )
+        assertTrue(pillPredJson.contains("\"fertileWindow\":[]"), "Expected empty fertileWindow on CHC pill: $pillPredJson")
+        assertTrue(!pillPredJson.contains("\"expectedPeriodDays\":[]"), "Expected period dates kept on CHC pill: $pillPredJson")
+
+        // 2. Positive pregnancy test overrides Copper IUD missed alert (Owner), hidden when Partner lacks sharePregnancyTests
+        val copperEntries = listOf(
+            entry(1, "2026-01-01", intensity = 3),
+            entry(2, "2026-01-29", intensity = 3)
+        )
+        val positiveTests = listOf(com.bloom.db.PregnancyTest(1L, "2026-03-05", "Positive"))
+        val pregnantOwner = computeDashboardSnapshot(
+            entries = copperEntries,
+            birthControl = bc("Copper IUD"),
+            isPartnerView = false,
+            partnerPerms = com.bloom.sync.PartnerPermissions(),
+            today = LocalDate.parse("2026-03-19"),
+            rustBridge = bridge,
+            pregnancyTests = positiveTests
+        )
+        assertTrue(pregnantOwner.hasActivePositivePregnancy)
+        assertEquals(DashboardVisualState.PositivePregnancy(15), pregnantOwner.visualState)
+
+        val partnerNoTestPerm = computeDashboardSnapshot(
+            entries = copperEntries,
+            birthControl = bc("Copper IUD"),
+            isPartnerView = true,
+            partnerPerms = com.bloom.sync.PartnerPermissions(shareCyclePhase = true, sharePregnancyTests = false),
+            today = LocalDate.parse("2026-03-19"),
+            rustBridge = bridge,
+            pregnancyTests = positiveTests
+        )
+        assertFalse(partnerNoTestPerm.hasActivePositivePregnancy)
+        assertTrue(partnerNoTestPerm.visualState is DashboardVisualState.CopperIudMissedPeriod)
+
+        // 3. Pause Predictions (Postpartum / Amenorrhea)
+        val pausedSnap = computeDashboardSnapshot(
+            entries = regularEntries,
+            birthControl = bc("Pause Predictions (Postpartum / Amenorrhea)"),
+            isPartnerView = false,
+            partnerPerms = com.bloom.sync.PartnerPermissions(),
+            today = LocalDate.parse("2026-03-19"),
+            rustBridge = bridge
+        )
+        assertTrue(pausedSnap.isPausedMode)
+        assertTrue(pausedSnap.suppressesFertility)
+        assertEquals(DashboardVisualState.PredictionsPaused, pausedSnap.visualState)
+
+        // 4. Repeated 75-day PCOS cycles are not truncated to 60 and propagate variance/irregularity
+        val pcosEntries = listOf(
+            entry(1, "2025-01-01", intensity = 3),
+            entry(2, "2025-03-17", intensity = 3),
+            entry(3, "2025-05-31", intensity = 3),
+            entry(4, "2025-08-14", intensity = 3)
+        )
+        val pcosSnap = computeDashboardSnapshot(
+            entries = pcosEntries,
+            birthControl = null,
+            isPartnerView = false,
+            partnerPerms = com.bloom.sync.PartnerPermissions(),
+            today = LocalDate.parse("2025-08-20"),
+            rustBridge = bridge
+        )
+        assertTrue(pcosSnap.bleedingAnalysis.averageLength in 70..80, "Expected 70..80, got ${pcosSnap.bleedingAnalysis.averageLength}")
+        assertTrue(pcosSnap.bleedingAnalysis.isIrregular)
+        assertEquals(0, pcosSnap.bleedingAnalysis.varianceDays)
+    }
 }

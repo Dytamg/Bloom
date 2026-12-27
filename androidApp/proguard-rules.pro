@@ -19,11 +19,10 @@
 # ==============================================================================
 # Rust JNI Bridge
 # ==============================================================================
--keep class com.bloom.ffi.RustBridge { *; }
+-keep class com.bloom.ffi.** { *; }
 -keepclasseswithmembernames,includedescriptorclasses class com.bloom.ffi.RustBridge {
     native <methods>;
 }
--keep class com.bloom.ffi.RustBridge$** { *; }
 
 # ==============================================================================
 # Official kotlinx.serialization R8 Full-Mode Rules

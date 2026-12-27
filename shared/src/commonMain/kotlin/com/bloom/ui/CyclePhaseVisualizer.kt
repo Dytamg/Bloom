@@ -21,6 +21,50 @@ import androidx.compose.ui.unit.dp
 
 private const val MAX_BREATH_SCALE = 1.35f
 
+enum class SymptomRingStage {
+    SYMPTOM_WINDOW,
+    QUIET_DAYS,
+    LEAD_IN_WINDOW
+}
+
+data class SymptomRingSegment(
+    val stage: SymptomRingStage,
+    val startDay: Float,
+    val endDay: Float
+)
+
+/**
+ * Splits a non-bleeding hormonal-IUD symptom cycle into honest, data-only stages:
+ * logged average episode duration, quiet recovery days, and (only when learned
+ * from real pre-bleed logs) the pre-symptom lead-in window. Never fabricates
+ * fertile, ovulation, follicular, or luteal hormone phases.
+ */
+fun computeSymptomRingSegments(
+    totalDays: Int,
+    avgEpisodeDurationDays: Int,
+    pmsLeadDays: Int
+): List<SymptomRingSegment> {
+    if (totalDays <= 0 || avgEpisodeDurationDays <= 0) return emptyList()
+    val safeTotal = totalDays.toFloat()
+    val symptomEnd = avgEpisodeDurationDays.coerceIn(1, totalDays).toFloat()
+    val remaining = (totalDays - symptomEnd.toInt()).coerceAtLeast(0)
+    val safeLead = if (pmsLeadDays > 0 && remaining >= 2) {
+        pmsLeadDays.coerceAtMost(remaining - 1)
+    } else {
+        0
+    }
+    val leadStart = safeTotal - safeLead.toFloat()
+    return buildList {
+        add(SymptomRingSegment(SymptomRingStage.SYMPTOM_WINDOW, 0f, symptomEnd))
+        if (leadStart > symptomEnd) {
+            add(SymptomRingSegment(SymptomRingStage.QUIET_DAYS, symptomEnd, leadStart))
+        }
+        if (safeLead > 0) {
+            add(SymptomRingSegment(SymptomRingStage.LEAD_IN_WINDOW, leadStart, safeTotal))
+        }
+    }
+}
+
 data class CycleRingLayout(
     val canvasInsetPx: Float,
     val trackRadius: Float,
@@ -59,6 +103,9 @@ fun CyclePhaseVisualizer(
     currentDay: Int,
     totalDays: Int,
     isSymptomCycleMode: Boolean = false,
+    symptomEpisodeDays: Int = 0,
+    pmsLeadDays: Int = 0,
+    hideFertilePhase: Boolean = false,
     subtitleOverride: String? = null,
     showProgressArc: Boolean = true,
     animateOnMount: Boolean = true,
@@ -105,12 +152,15 @@ fun CyclePhaseVisualizer(
         label = "DotBreathAlpha"
     )
 
-    // Harmonic 4-phase arc color palette + calm lavender palette for non-bleeding symptom cycles
+    // Harmonic 4-phase arc color palette + calm lavender data-only palette for non-bleeding symptom cycles
     val menstrualColor = Color(0xFFD48C95)
     val follicularColor = Color(0xFFE8A598)
     val fertileColor = Color(0xFF88BC8F)
     val lutealColor = Color(0xFFB5838D)
     val symptomColor = Color(0xFF9B7EBD)
+    val symptomWindowColor = Color(0xFF7D5BA6)
+    val quietDaysColor = Color(0xFFC8B9DC)
+    val leadInWindowColor = Color(0xFFB5839A)
 
     // WCAG AA (>= 4.5:1) high-contrast text palette for phase subtitle on light backgrounds
     val menstrualTextColor = Color(0xFF8C3B47)
@@ -119,19 +169,83 @@ fun CyclePhaseVisualizer(
     val lutealTextColor = Color(0xFF6E3F4B)
     val symptomTextColor = Color(0xFF573B75)
 
-    val safeTotal = kotlin.math.max(21, totalDays).toFloat()
+    val safeTotal = if (isSymptomCycleMode) {
+        totalDays.coerceAtLeast(1).toFloat()
+    } else {
+        kotlin.math.max(21, totalDays).toFloat()
+    }
     val ovulationDay = kotlin.math.max(7f, safeTotal - 14f)
     val menstrualEnd = kotlin.math.min(5f, safeTotal)
     val fertileStart = kotlin.math.max(menstrualEnd, ovulationDay - 4f)
     val fertileEnd = kotlin.math.min(safeTotal, ovulationDay + 2f)
 
+    data class PhaseSegment(
+        val trackColor: Color,
+        val activeColor: Color,
+        val startDay: Float,
+        val endDay: Float,
+        val trackAlpha: Float = 0.25f
+    )
+
+    val symptomStageSegments = remember(isSymptomCycleMode, showProgressArc, totalDays, symptomEpisodeDays, pmsLeadDays) {
+        if (isSymptomCycleMode && showProgressArc && totalDays > 0) {
+            computeSymptomRingSegments(totalDays, symptomEpisodeDays, pmsLeadDays)
+        } else {
+            emptyList()
+        }
+    }
+
+    val segments = remember(isSymptomCycleMode, hideFertilePhase, symptomStageSegments, safeTotal, ovulationDay, menstrualEnd, fertileStart, fertileEnd) {
+        if (isSymptomCycleMode) {
+            symptomStageSegments.map { seg ->
+                when (seg.stage) {
+                    SymptomRingStage.SYMPTOM_WINDOW ->
+                        PhaseSegment(symptomWindowColor, symptomWindowColor, seg.startDay, seg.endDay, trackAlpha = 0.30f)
+                    SymptomRingStage.QUIET_DAYS ->
+                        PhaseSegment(quietDaysColor, symptomColor, seg.startDay, seg.endDay, trackAlpha = 0.45f)
+                    SymptomRingStage.LEAD_IN_WINDOW ->
+                        PhaseSegment(leadInWindowColor, leadInWindowColor, seg.startDay, seg.endDay, trackAlpha = 0.36f)
+                }
+            }
+        } else if (hideFertilePhase) {
+            listOf(
+                PhaseSegment(menstrualColor, menstrualColor, 0f, menstrualEnd),
+                PhaseSegment(lutealColor, lutealColor, menstrualEnd, safeTotal)
+            )
+        } else {
+            listOf(
+                PhaseSegment(menstrualColor, menstrualColor, 0f, menstrualEnd),
+                PhaseSegment(follicularColor, follicularColor, menstrualEnd, fertileStart),
+                PhaseSegment(fertileColor, fertileColor, fertileStart, fertileEnd),
+                PhaseSegment(lutealColor, lutealColor, fertileEnd, safeTotal)
+            )
+        }
+    }
+    val boundaryDays = remember(segments) {
+        segments.map { it.startDay }.distinct()
+    }
+
     val (activePhaseColor, activePhaseTextColor) = if (isSymptomCycleMode) {
-        symptomColor to symptomTextColor
+        val currentStage = symptomStageSegments.firstOrNull { currentDay.toFloat() in it.startDay..it.endDay }?.stage
+            ?: symptomStageSegments.lastOrNull()?.stage
+        val dotColor = when (currentStage) {
+            SymptomRingStage.SYMPTOM_WINDOW -> symptomWindowColor
+            SymptomRingStage.LEAD_IN_WINDOW -> leadInWindowColor
+            else -> symptomColor
+        }
+        dotColor to symptomTextColor
+    } else if (hideFertilePhase) {
+        when {
+            phase.contains("Menstrual", ignoreCase = true) || phase.contains("Period", ignoreCase = true) -> menstrualColor to menstrualTextColor
+            currentDay in 1..menstrualEnd.toInt() -> menstrualColor to menstrualTextColor
+            else -> lutealColor to lutealTextColor
+        }
     } else {
         when {
             phase.contains("Menstrual", ignoreCase = true) || phase.contains("Period", ignoreCase = true) -> menstrualColor to menstrualTextColor
             phase.contains("Follicular", ignoreCase = true) -> follicularColor to follicularTextColor
             phase.contains("Ovulat", ignoreCase = true) || phase.contains("Fertil", ignoreCase = true) -> fertileColor to fertileTextColor
+            phase.contains("Mid-Cycle", ignoreCase = true) || phase.contains("Hormonal", ignoreCase = true) -> lutealColor to lutealTextColor
             phase.contains("Luteal", ignoreCase = true) -> lutealColor to lutealTextColor
             currentDay in 1..menstrualEnd.toInt() -> menstrualColor to menstrualTextColor
             currentDay <= fertileStart.toInt() -> follicularColor to follicularTextColor
@@ -139,19 +253,6 @@ fun CyclePhaseVisualizer(
             currentDay > fertileEnd.toInt() && currentDay <= safeTotal -> lutealColor to lutealTextColor
             else -> menstrualColor to menstrualTextColor
         }
-    }
-
-    data class PhaseSegment(val color: Color, val startDay: Float, val endDay: Float)
-    val segments = remember(safeTotal, ovulationDay, menstrualEnd, fertileStart, fertileEnd) {
-        listOf(
-            PhaseSegment(menstrualColor, 0f, menstrualEnd),
-            PhaseSegment(follicularColor, menstrualEnd, fertileStart),
-            PhaseSegment(fertileColor, fertileStart, fertileEnd),
-            PhaseSegment(lutealColor, fertileEnd, safeTotal)
-        )
-    }
-    val boundaryDays = remember(menstrualEnd, fertileStart, fertileEnd) {
-        listOf(0f, menstrualEnd, fertileStart, fertileEnd).distinct()
     }
 
     val subtitleText = subtitleOverride ?: if (totalDays > 0) "of $totalDays days" else ""
@@ -190,8 +291,8 @@ fun CyclePhaseVisualizer(
             val arcSize = Size(layout.arcDiameter, layout.arcDiameter)
             val strokeStyle = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
 
-            if (isSymptomCycleMode) {
-                // Single calm ring without misleading ovulation/fertile segments
+            if (isSymptomCycleMode && (!showProgressArc || totalDays <= 0 || segments.isEmpty())) {
+                // Single calm ring when fewer than 3 coherent episodes exist (no invented segments)
                 drawCircle(
                     color = symptomColor.copy(alpha = 0.22f),
                     radius = trackRadius,
@@ -222,7 +323,7 @@ fun CyclePhaseVisualizer(
                         val segStartAngle = -90f + (seg.startDay / safeTotal) * 360f
                         val segSweepAngle = ((seg.endDay - seg.startDay) / safeTotal) * 360f
                         drawArc(
-                            color = seg.color.copy(alpha = 0.25f),
+                            color = seg.trackColor.copy(alpha = seg.trackAlpha),
                             startAngle = segStartAngle,
                             sweepAngle = segSweepAngle,
                             useCenter = false,
@@ -242,7 +343,7 @@ fun CyclePhaseVisualizer(
                             val activeSweepAngle = (activeDays / safeTotal) * 360f
                             if (activeSweepAngle > 0f) {
                                 drawArc(
-                                    color = seg.color,
+                                    color = seg.activeColor,
                                     startAngle = segStartAngle,
                                     sweepAngle = activeSweepAngle,
                                     useCenter = false,
@@ -255,28 +356,30 @@ fun CyclePhaseVisualizer(
                     }
                 }
 
-                val innerTickRadius = trackRadius - strokeWidth * 0.7f
-                val outerTickRadius = trackRadius + strokeWidth * 0.7f
-                boundaryDays.forEach { boundaryDay ->
-                    val boundaryAngleRad = ((-90f + (boundaryDay / safeTotal) * 360f) * kotlin.math.PI / 180.0)
-                    val cosA = kotlin.math.cos(boundaryAngleRad).toFloat()
-                    val sinA = kotlin.math.sin(boundaryAngleRad).toFloat()
-                    val startPt = Offset(center.x + innerTickRadius * cosA, center.y + innerTickRadius * sinA)
-                    val endPt = Offset(center.x + outerTickRadius * cosA, center.y + outerTickRadius * sinA)
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.9f),
-                        start = startPt,
-                        end = endPt,
-                        strokeWidth = 3.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                    drawLine(
-                        color = Color(0xFF3E3636).copy(alpha = 0.6f),
-                        start = startPt,
-                        end = endPt,
-                        strokeWidth = 1.5.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
+                if (boundaryDays.size > 1) {
+                    val innerTickRadius = trackRadius - strokeWidth * 0.7f
+                    val outerTickRadius = trackRadius + strokeWidth * 0.7f
+                    boundaryDays.forEach { boundaryDay ->
+                        val boundaryAngleRad = ((-90f + (boundaryDay / safeTotal) * 360f) * kotlin.math.PI / 180.0)
+                        val cosA = kotlin.math.cos(boundaryAngleRad).toFloat()
+                        val sinA = kotlin.math.sin(boundaryAngleRad).toFloat()
+                        val startPt = Offset(center.x + innerTickRadius * cosA, center.y + innerTickRadius * sinA)
+                        val endPt = Offset(center.x + outerTickRadius * cosA, center.y + outerTickRadius * sinA)
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.9f),
+                            start = startPt,
+                            end = endPt,
+                            strokeWidth = 3.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = Color(0xFF3E3636).copy(alpha = 0.6f),
+                            start = startPt,
+                            end = endPt,
+                            strokeWidth = 1.5.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
                 }
             }
 
